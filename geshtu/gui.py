@@ -163,6 +163,17 @@ class Window(Gtk.ApplicationWindow):
             "choisie -- sans retranscrire ; la note est réécrite avec le résumé")
         self.resumer.connect("clicked", self.on_resumer)
         actions.append(self.resumer)
+        # ezvk, 2026-12-02 : « need an abort button in gesh ». Active only while
+        # a run is processed; the tray's middle click still waits (etat.py), so
+        # an abort is never one stray click away.
+        self.abandonner = Gtk.Button(label="⏹ Abandonner")
+        self.abandonner.add_css_class("destructive-action")
+        self.abandonner.set_tooltip_text(
+            "Arrête le traitement en cours à la prochaine tranche ou au prochain "
+            "écran ; rien n'est écrit, l'audio est gardé")
+        self.abandonner.connect("clicked", self.on_abandonner)
+        self.abandonner.set_sensitive(False)
+        actions.append(self.abandonner)
         box.append(actions)
 
         # ---- read the latest summary aloud (geshtu/lecture.py) ----------
@@ -479,6 +490,11 @@ class Window(Gtk.ApplicationWindow):
         call({"cmd": "lire-stop"})
         self.tick()
 
+    def on_abandonner(self, _button) -> None:
+        r = call({"cmd": "abandon"})
+        self.log(r.get("error") or "abandon de %s demandé" % r.get("session"))
+        self.tick()
+
     def on_resumer(self, _button) -> None:
         r = call({"cmd": "resumer", "language": self.lang_code()})
         self.log(r.get("error") or "résumé de %s en file" % r.get("session"))
@@ -561,6 +577,7 @@ class Window(Gtk.ApplicationWindow):
         self.button.set_sensitive(self.action != "wait")
         self.openfile.set_sensitive(not self.busy and not self.recording)
         self.resumer.set_sensitive(not self.busy and not self.recording)
+        self.abandonner.set_sensitive(self.busy)
         tr = r.get("traduction") or {}
         self.traduction_active = tr.get("etat") == "running"
         if self.traducteurs == ["—"]:

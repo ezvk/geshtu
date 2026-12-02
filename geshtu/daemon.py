@@ -67,6 +67,9 @@ class State:
         self.commande_session: models.Session | None = None
         self.source_name = "pipewire"
         self.busy = ""                       # non-empty while a stage runs
+        # Raised by `abandon` (pipeline.Abandon): the run in progress stops at
+        # its next progress line. Cleared when the next run starts.
+        self.annule = threading.Event()
         self.log: list[str] = []
         self.jobs: queue.Queue = queue.Queue()
         self.sources = {n: c() for n, c in plugins.sources().items()}
@@ -303,9 +306,11 @@ class State:
             session, etapes = self.jobs.get()
             with self.lock:
                 self.busy = session.id
+            self.annule.clear()
             try:
                 self._verifier_modeles()
-                pipeline.process(session, self.active(), self.report, etapes)
+                pipeline.process(session, self.active(), self.report, etapes,
+                                 annule=self.annule)
             except Exception:                            # noqa: BLE001
                 self.report(traceback.format_exc())
             finally:
@@ -682,6 +687,18 @@ class State:
                             "chapters": len(raw.get("chapters", []))})
         return out
 
+    def abandon(self) -> dict:
+        """Drop the run in progress. ezvk, 2026-12-02 : « need an abort button
+        in gesh » -- a 9-screen `ecrans` pass was freezing YouTube on the GPU.
+        Only the CURRENT run: queued ones still follow."""
+        with self.lock:
+            sid = self.busy
+        if not sid:
+            return {"ok": False, "error": "nothing is being processed"}
+        self.annule.set()
+        self.report("abandon asked for %s" % sid)
+        return {"ok": True, "session": sid}
+
     def reprocess(self, sid: str) -> dict:
         root = self.cfg.sessions / sid
         if not (root / "session.json").is_file():
@@ -805,6 +822,8 @@ class Handler(socketserver.StreamRequestHandler):
             return st.commande()
         if cmd == "sessions":
             return {"ok": True, "sessions": st.sessions()}
+        if cmd == "abandon":
+            return st.abandon()
         if cmd == "reprocess":
             return st.reprocess(msg["session"])
         if cmd == "resumer":

@@ -6,6 +6,7 @@ stages, which is what lets a user reorder them in a config file.
 """
 from __future__ import annotations
 
+import threading
 import traceback
 import typing
 
@@ -16,8 +17,18 @@ if typing.TYPE_CHECKING:
     from geshtu.models import Session
 
 
+class Abandon(BaseException):
+    """The user asked the daemon to drop the run in progress (daemon `abandon`).
+
+    ⚠️ A BaseException, NOT AN Exception. Stages catch Exception around their
+    own network calls and carry on; an abort caught there would be swallowed and
+    the run would go on, which is the one thing the button promises it will not.
+    """
+
+
 def process(session: "Session", cfg: "Config", report=print,
-            stages: "list[str] | None" = None) -> bool:
+            stages: "list[str] | None" = None,
+            annule: "threading.Event | None" = None) -> bool:
     """Run every configured stage (or only `stages`), then every sink.
     Returns False on failure.
 
@@ -25,7 +36,30 @@ def process(session: "Session", cfg: "Config", report=print,
     never cost the transcription that preceded it: audio is the only thing in
     here that cannot be recomputed, and transcription is the only thing that
     takes real time.
+
+    ⚠️ `annule` IS CHECKED AT EVERY PROGRESS LINE, not only between stages. A
+    stage reports each slice it transcribes and each screen it reads, so the
+    report it is handed raises Abandon as soon as the flag is up: the run stops
+    at the next slice, not after the stage. A call already sent to a model is
+    not interrupted; the run stops when it returns. On abort the sinks do NOT
+    run -- they are what clears the session folder -- so the WAVs stay and
+    `reprocess` can take the run up again.
     """
+    dit = report
+    if annule is not None:
+        def report(line: str) -> None:          # noqa: F811
+            if annule.is_set():
+                raise Abandon()
+            dit(line)
+    try:
+        return _process(session, cfg, report, stages)
+    except Abandon:
+        session.save()
+        dit("abandoned -- nothing written; the audio is kept, reprocess to start again")
+        return False
+
+
+def _process(session, cfg, report, stages) -> bool:
     available = plugins.stages()
     for name in (cfg.stages if stages is None else stages):
         stage = available.get(name)
