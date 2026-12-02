@@ -214,6 +214,26 @@ class State:
         self.report("translator -> %s" % nom)
         return {"ok": True, "traducteur": nom}
 
+    # -- shared-screen capture on/off ---------------------------------------
+    # ezvk, 2026-12-02 : « un bouton screen capture on/off dans geshtu pour pas
+    # load lfm ». Kept with the other window choices; the config's
+    # [ecran] actif is only the default. Off: nothing is captured, so the
+    # `ecrans` stage finds no picture and never starts the vision server.
+    def ecran_actif(self) -> bool:
+        choix = self.prefs.get("ecran")
+        if isinstance(choix, bool):
+            return choix
+        return bool((self.cfg.raw.get("ecran") or {}).get("actif"))
+
+    def set_ecran(self, actif) -> dict:
+        if not isinstance(actif, bool):
+            return {"ok": False, "error": "actif must be true or false"}
+        self.prefs["ecran"] = actif
+        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
+        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self.report("screen capture -> %s (next recording)" % ("on" if actif else "off"))
+        return {"ok": True, "ecran": actif}
+
     # -- live translation target language ----------------------------------
     def langue_cible(self) -> str:
         return self.prefs.get("langue_cible") or "fr"
@@ -574,7 +594,7 @@ class State:
                     reglage["fenetre"] = key.split(":", 1)[1]
                 elif t is not None and t.kind == "app":
                     reglage["fenetre"] = t.label
-            if reglage.get("actif"):
+            if self.ecran_actif():
                 from geshtu import ecran
                 self.capture_ecran = ecran.Capture(session, reglage, self.report)
                 self.capture_ecran.start()
@@ -673,6 +693,7 @@ class State:
                 "traduction": traduction_,
                 "direct": direct_,
                 "locuteurs_defaut": self.cfg.raw.get("diarisation", {}).get("speakers"),
+                "ecran": self.ecran_actif(),
             }
 
     def sessions(self) -> list[dict]:
@@ -800,6 +821,8 @@ class Handler(socketserver.StreamRequestHandler):
             return {"ok": True, "traducteur": st.traducteur_choisi(), "choix": st.traducteurs()}
         if cmd == "set-traducteur":
             return st.set_traducteur(msg.get("traducteur", ""))
+        if cmd == "set-ecran":
+            return st.set_ecran(msg.get("actif"))
         if cmd == "get-cible":
             return {"ok": True, "langue_cible": st.langue_cible()}
         if cmd == "set-cible":

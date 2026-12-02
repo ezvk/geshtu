@@ -109,6 +109,16 @@ class Window(Gtk.ApplicationWindow):
         nommer = Gtk.Button(label="Nommer")
         nommer.connect("clicked", self.on_noms)
         qui.append(nommer)
+        # ezvk, 2026-12-02 : « un bouton screen capture on/off ». Off: no
+        # screen kept, so the vision model (LFM) is never loaded on the GPU.
+        qui.append(Gtk.Label(label="Écran", xalign=0))
+        self.ecran = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.ecran.set_active(bool(call({"cmd": "status"}).get("ecran")))
+        self.ecran.set_tooltip_text(
+            "Garder l'écran partagé à chaque changement, puis le lire avec le modèle "
+            "de vision (LFM, GPU) -- pour le prochain enregistrement")
+        self.ecran.connect("notify::active", self.set_ecran)
+        qui.append(self.ecran)
         box.append(qui)
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -451,6 +461,11 @@ class Window(Gtk.ApplicationWindow):
         r = call({"cmd": "set-traducteur", "traducteur": self.traducteurs[i]})
         self.log(r.get("error") or ("traducteur : %s" % r["traducteur"]))
 
+    def set_ecran(self, switch, _param) -> None:
+        r = call({"cmd": "set-ecran", "actif": switch.get_active()})
+        self.log(r.get("error") or ("capture d'écran %s"
+                                    % ("activée" if r["ecran"] else "coupée")))
+
     def set_cible(self, _drop, _param) -> None:
         i = self.cible.get_selected()
         if not 0 <= i < len(self.cibles):
@@ -578,6 +593,9 @@ class Window(Gtk.ApplicationWindow):
         self.openfile.set_sensitive(not self.busy and not self.recording)
         self.resumer.set_sensitive(not self.busy and not self.recording)
         self.abandonner.set_sensitive(self.busy)
+        # Read at start(): switching mid-recording would change nothing, so
+        # the switch says so by being locked until the recording ends.
+        self.ecran.set_sensitive(not self.recording)
         tr = r.get("traduction") or {}
         self.traduction_active = tr.get("etat") == "running"
         if self.traducteurs == ["—"]:
