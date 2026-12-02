@@ -711,12 +711,22 @@ class State:
     def abandon(self) -> dict:
         """Drop the run in progress. ezvk, 2026-12-02 : « need an abort button
         in gesh » -- a 9-screen `ecrans` pass was freezing YouTube on the GPU.
-        Only the CURRENT run: queued ones still follow."""
+        Only the CURRENT run: queued ones still follow.
+
+        ⚠️ THE WINDOW IS FREED AT ONCE, the worker later. Measured 2026-12-02
+        20:23: the abort was pressed twice while the first slice waited on
+        Whisper waking up (minutes), and nothing happened -- the run only
+        checks the flag between calls, and a call cannot be taken back. So
+        `busy` is cleared here: the window goes idle now; the worker drops the
+        run at its next progress line, writes nothing, and only then takes the
+        next queued job (it clears the flag when it does)."""
         with self.lock:
             sid = self.busy
+            if sid:
+                self.annule.set()
+                self.busy = ""
         if not sid:
             return {"ok": False, "error": "nothing is being processed"}
-        self.annule.set()
         self.report("abandon asked for %s" % sid)
         return {"ok": True, "session": sid}
 

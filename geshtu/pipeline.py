@@ -41,25 +41,31 @@ def process(session: "Session", cfg: "Config", report=print,
     stage reports each slice it transcribes and each screen it reads, so the
     report it is handed raises Abandon as soon as the flag is up: the run stops
     at the next slice, not after the stage. A call already sent to a model is
-    not interrupted; the run stops when it returns. On abort the sinks do NOT
+    not interrupted; the run stops when it returns (the daemon frees the
+    window at once, see daemon.abandon). The flag is checked once more before
+    the sinks, which report nothing before writing. On abort the sinks do NOT
     run -- they are what clears the session folder -- so the WAVs stay and
     `reprocess` can take the run up again.
     """
     dit = report
+
+    def verifie() -> None:
+        if annule is not None and annule.is_set():
+            raise Abandon()
+
     if annule is not None:
         def report(line: str) -> None:          # noqa: F811
-            if annule.is_set():
-                raise Abandon()
+            verifie()
             dit(line)
     try:
-        return _process(session, cfg, report, stages)
+        return _process(session, cfg, report, stages, verifie)
     except Abandon:
         session.save()
         dit("abandoned -- nothing written; the audio is kept, reprocess to start again")
         return False
 
 
-def _process(session, cfg, report, stages) -> bool:
+def _process(session, cfg, report, stages, verifie=lambda: None) -> bool:
     available = plugins.stages()
     for name in (cfg.stages if stages is None else stages):
         stage = available.get(name)
@@ -75,6 +81,7 @@ def _process(session, cfg, report, stages) -> bool:
             return False
         session.save()
 
+    verifie()
     deliver(session, cfg, report)
     return True
 

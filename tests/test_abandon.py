@@ -68,3 +68,29 @@ def test_abort_caught_by_a_stage_is_not_swallowed(monkeypatch):
     annule.set()
     assert pipeline.process(Seance(), cfg, journal.append, annule=annule) is False
     assert "avalé" not in journal
+
+
+def test_abort_during_the_last_call_still_skips_sinks(monkeypatch):
+    """The sinks report nothing before writing: the flag is checked before them."""
+    annule, journal = threading.Event(), []
+    cfg = montage(monkeypatch, annule, journal)
+
+    class Dernier:
+        def run(self, session, cfg, report):
+            report("slice 1/1")
+            annule.set()                   # pressed while that call ran
+
+    monkeypatch.setattr(pipeline.plugins, "stages", lambda: {"dernier": Dernier})
+    cfg.stages = ["dernier"]
+    assert pipeline.process(Seance(), cfg, journal.append, annule=annule) is False
+    assert "sortie" not in journal
+
+
+def test_daemon_frees_the_window_at_once():
+    from geshtu import daemon
+    st = daemon.State.__new__(daemon.State)
+    st.lock, st.annule, st.busy = threading.Lock(), threading.Event(), "2026-12-02_20-23"
+    st.report = lambda line: None
+    assert st.abandon() == {"ok": True, "session": "2026-12-02_20-23"}
+    assert st.busy == "" and st.annule.is_set()
+    assert st.abandon()["ok"] is False
