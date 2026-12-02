@@ -61,14 +61,15 @@ device = "GPU"
 # Live translation (geshtu/traduction.py): NAMED translators, one picked in the
 # window's "Traducteur" menu and remembered by the daemon. ezvk, 2026-09-28:
 # « par sélection dans le menu de gesh, chargé à la demande ».
-# `local` = TranslateGemma 4B on utu's GPU, woken on demand behind :8092
-# (horde hosts/utu/traduction.nix) -- works off the tailnet. `format =
-# "translategemma"`: the model's own training prompt (see traduction.py).
+# `gemma4` = Gemma 4 E4B on utu's GPU, woken on demand behind :8093 (horde
+# hosts/utu/traduction.nix) -- works off the tailnet, and takes the two previous
+# sentences as context. It replaced `local` (TranslateGemma 4B, :8092) on
+# 2026-12-02: that conversion does not load in OVMS 2026.5.0 (attention_mask
+# undeclared). `format = "translategemma"` still serves any TranslateGemma.
 # Add others in ~/.config/geshtu/geshtu.toml, e.g. [traduction.moteurs.ishtar].
-[traduction.moteurs.local]
-endpoint = "http://localhost:8092/v3/chat/completions"
-model = "translategemma"
-format = "translategemma"
+[traduction.moteurs.gemma4]
+endpoint = "http://localhost:8093/v3/chat/completions"
+model = "gemma4"
 
 [engines.tts]
 # Read-aloud of the latest summary and of the selected text (geshtu/lecture.py).
