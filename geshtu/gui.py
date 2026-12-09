@@ -58,6 +58,7 @@ class Window(Gtk.ApplicationWindow):
         self.traduction_active = False
         self.en_vol = False
         self.recharge = False          # charge_traducteurs() is rebuilding the menu
+        self.langue_relue = False      # montre_langue() is setting the menu
         self.traducteurs_essai = 0.0
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -291,8 +292,7 @@ class Window(Gtk.ApplicationWindow):
         self.reload()
         GLib.timeout_add(1000, self.tick)
         GLib.timeout_add_seconds(5, self.auto_reload)
-        self.connect("notify::is-active",
-                     lambda *_: self.is_active() and self.auto_reload())
+        self.connect("notify::is-active", self.au_premier_plan)
 
     # ------------------------------------------------------------- helpers
     def lis(self, msg: dict) -> dict:
@@ -525,7 +525,33 @@ class Window(Gtk.ApplicationWindow):
         self.log(r.get("error") or ("recording %s" % r.get("session")))
         self.tick()
 
+    def au_premier_plan(self, *_args) -> None:
+        if self.is_active():
+            self.auto_reload()
+            self.relis_langue()
+
+    def relis_langue(self) -> None:
+        """⚠️ UNTIL `status` CARRIES THE LANGUAGES: the menu was read once at
+        opening, so after `geshtu lang en` in a terminal it still showed
+        « français » while Start went out in English. Read again whenever the
+        window comes back to the front, off the GTK thread."""
+        def work():
+            r = self.lis({"cmd": "get-language"})
+            GLib.idle_add(self.montre_langue, r.get("language"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def montre_langue(self, langue) -> bool:
+        if langue in ("en", "fr") and langue != self.lang_code():
+            self.langue_relue = True       # shown, not chosen: nothing to save
+            try:
+                self.lang.set_selected(0 if langue == "en" else 1)
+            finally:
+                self.langue_relue = False
+        return False
+
     def set_language(self, _drop, _param) -> None:
+        if self.langue_relue:
+            return
         r = call({"cmd": "set-language", "language": self.lang_code()})
         self.log(r.get("error") or ("summary in %s from now on" % r["language"]))
 
@@ -613,8 +639,12 @@ class Window(Gtk.ApplicationWindow):
     def on_resumer(self, _button) -> None:
         # The remembered language, asked now: `resumer` without one keeps the
         # session's, and the menu may be stale (changed from a terminal).
-        langue = call({"cmd": "get-language"}).get("language")
-        r = call({"cmd": "resumer", "language": langue})
+        lu = call({"cmd": "get-language"}, timeout=5)
+        if not lu.get("ok"):
+            # Without it `resumer` would quietly keep the session's language.
+            self.log(lu.get("error") or "langue du résumé illisible")
+            return
+        r = call({"cmd": "resumer", "language": lu.get("language")})
         self.log(r.get("error") or "résumé de %s en file" % r.get("session"))
         self.tick()
 
