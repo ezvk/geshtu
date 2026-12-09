@@ -774,6 +774,10 @@ class State:
         # the daemon on 2026-09-28. Never take another lock while holding one.
         lecture, traduction_ = self.lecteur.status(), self.traducteur.status()
         direct_ = self.direct.status()
+        # The followed stream's state too: a file read (and an import) under
+        # our lock, every second, for each client polling.
+        suivie = self.session
+        perdue = bool(suivie) and _suivi(suivie.root)["perdu"]
         with self.lock:
             s = self.session
             # ⚠️ THE MODE IS NAMED HERE, NOT IN THE CLIENTS (geshtu/etat.py):
@@ -805,7 +809,7 @@ class State:
                 "ecran": self.ecran_actif(),
                 # The stream followed died and nothing could replace it: the
                 # recording is taking silence (builtin/pipewire.py, suivi).
-                "source_perdue": bool(s) and _suivi(s.root)["perdu"],
+                "source_perdue": perdue if s is suivie else False,
             }
 
     def sessions(self) -> list[dict]:
