@@ -42,11 +42,7 @@ from geshtu import models
 from geshtu import pipeline
 from geshtu import plugins
 from geshtu import serveur
-
-
-def socket_path() -> pathlib.Path:
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    return pathlib.Path(base) / "geshtu.sock"
+from geshtu.client import socket_path
 
 
 class State:

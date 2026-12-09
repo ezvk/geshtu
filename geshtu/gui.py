@@ -11,6 +11,7 @@ because it makes healthy work look dead.
 from __future__ import annotations
 
 import threading
+import time
 
 import gi
 
@@ -22,8 +23,21 @@ from gi.repository import Gtk   # noqa: E402
 
 # Not imported as `etat`: apply() has a local `etat` (the reading's).
 from geshtu import etat as etat_demon  # noqa: E402
-from geshtu.cli import call     # noqa: E402
-from geshtu.cli import hms      # noqa: E402
+from geshtu import client       # noqa: E402
+from geshtu.client import hms   # noqa: E402
+
+
+def call(msg: dict, timeout: float = 30) -> dict:
+    """A request from a button or a menu, on the GTK thread.
+
+    ⚠️ BOUNDED, AND NEVER RAISES. Without a timeout a stuck daemon froze the
+    window for good; an unreachable one raised out of the handler. Its error
+    comes back as any refusal does, and the handlers already log those.
+    """
+    try:
+        return client.call(msg, timeout=timeout)
+    except (client.DemonInjoignable, ValueError) as exc:
+        return {"ok": False, "error": "démon injoignable -- %s" % exc}
 
 # Streams first, because that is what one actually picks; the two fallbacks
 # after, because they are what one falls back to.
@@ -38,8 +52,11 @@ class Window(Gtk.ApplicationWindow):
         # What the daemon says the main button does (geshtu/etat.py).
         self.action = "start"
         self.traduction_active = False
+        self.en_vol = False
+        self.recharge = False          # charge_traducteurs() is rebuilding the menu
+        self.traducteurs_essai = 0.0
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box =Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
             getattr(box, "set_margin_" + side)(14)
         self.set_child(box)
@@ -83,6 +100,8 @@ class Window(Gtk.ApplicationWindow):
         # le menu, il ne doit jamais le décider à sa place (voir reload()).
         self.choix: dict | None = None
         self.en_reload = False
+        self.lecture_sources = False
+        self.textes_menu: list[str] | None = None
         self.sources_menu.connect("notify::selected", self.on_source_choisie)
         src.append(self.sources_menu)
         box.append(src)
@@ -94,7 +113,10 @@ class Window(Gtk.ApplicationWindow):
         # trouvait 11. 0 = celui de la config.
         qui = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         qui.append(Gtk.Label(label="Locuteurs", xalign=0))
-        defaut = int(call({"cmd": "status"}).get("locuteurs_defaut") or 0)
+        # One status for everything read at opening; a dead daemon gives
+        # defaults here, and the first tick() says « injoignable ».
+        debut = call({"cmd": "status"}, timeout=5)
+        defaut = int(debut.get("locuteurs_defaut") or 0)
         self.locuteurs = Gtk.SpinButton.new_with_range(0, 12, 1)
         self.locuteurs.set_value(defaut)
         self.locuteurs.set_tooltip_text("how many people speak -- 0 = the config's value")
@@ -113,7 +135,7 @@ class Window(Gtk.ApplicationWindow):
         # screen kept, so the vision model (LFM) is never loaded on the GPU.
         qui.append(Gtk.Label(label="Écran", xalign=0))
         self.ecran = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.ecran.set_active(bool(call({"cmd": "status"}).get("ecran")))
+        self.ecran.set_active(bool(debut.get("ecran")))
         self.ecran.set_tooltip_text(
             "Garder l'écran partagé à chaque changement, puis le lire avec le modèle "
             "de vision (LFM, GPU) -- pour le prochain enregistrement")
@@ -231,7 +253,10 @@ class Window(Gtk.ApplicationWindow):
         haut = Gtk.ScrolledWindow(vexpand=True, child=self.sous_titres)
         haut.add_css_class("frame")
         box.append(haut)
-        self.vu = 0
+        self.zone_st = haut
+        # What the subtitle zone last drew: a signature, not a count (see apply()).
+        self.vu: tuple | int = (0,)
+        self.vu_direct: tuple | None = None
 
         # ---- engines -------------------------------------------------
         #
@@ -249,20 +274,69 @@ class Window(Gtk.ApplicationWindow):
         low.set_size_request(-1, 150)
         low.add_css_class("frame")
         box.append(low)
+        # ⚠️ ONE NAMED MARK, MOVED. An anonymous mark per log line was never
+        # freed: an hour of translation piled up thousands of them.
+        buf = self.view.get_buffer()
+        self.fin_log = buf.create_mark("fin", buf.get_end_iter(), False)
+        self.log_demon: list[str] = []
 
         self.reload()
         GLib.timeout_add(1000, self.tick)
+        GLib.timeout_add_seconds(5, self.auto_reload)
+        self.connect("notify::is-active",
+                     lambda *_: self.is_active() and self.auto_reload())
 
     # ------------------------------------------------------------- helpers
     def log(self, text: str) -> None:
         buf = self.view.get_buffer()
         buf.insert(buf.get_end_iter(), text.rstrip() + "\n")
-        self.view.scroll_to_mark(
-            buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+        buf.move_mark(self.fin_log, buf.get_end_iter())
+        self.view.scroll_to_mark(self.fin_log, 0, False, 0, 0)
+
+    def redessine_st(self, texte: str) -> None:
+        """New subtitles. ⚠️ THE BOTTOM IS FOLLOWED ONLY IF ONE WAS THERE: going
+        back up to re-read a sentence during a recording used to be undone at
+        the next word. Otherwise the reading position is put back once the
+        new text is laid out."""
+        adj = self.zone_st.get_vadjustment()
+        en_bas = adj.get_value() + adj.get_page_size() >= adj.get_upper() - 4
+        garde = adj.get_value()
+        self.sous_titres.get_buffer().set_text(texte)
+
+        # ⚠️ PLACED AFTER LAYOUT, NOT RIGHT AWAY: scrolled to a mark at once,
+        # the view went to a height estimated before the new lines were
+        # measured (measured under broadway: 170 of 2114 px).
+        def place():
+            adj.set_value(adj.get_upper() - adj.get_page_size() if en_bas else garde)
+            return False
+        GLib.idle_add(place)
 
     def reload(self) -> None:
-        keep = self.selected_key()
-        r = call({"cmd": "targets"})
+        """Re-read what can be recorded, off the GTK thread: `targets` asks
+        PipeWire (0.3 to 0.6 s on utu, 2026-12-09)."""
+        if self.lecture_sources:
+            return
+        self.lecture_sources = True
+
+        def work():
+            GLib.idle_add(self.menu, call({"cmd": "targets"}, timeout=10))
+        threading.Thread(target=work, daemon=True).start()
+
+    def auto_reload(self) -> bool:
+        # ⚠️ AN APPLICATION STREAM EXISTS ONLY WHILE IT PLAYS: a visio started
+        # after the window opened was never offered until ⟳. Re-read every
+        # 5 s and when the window comes back to the front -- never during a
+        # recording or a translation, whose source is locked anyway.
+        if not (self.recording or self.traduction_active):
+            self.reload()
+        return True
+
+    def menu(self, r) -> bool:
+        self.lecture_sources = False
+        self._menu(r)
+        return False
+
+    def _menu(self, r) -> None:
         # ⚠️ LE MICRO EST UNE LIGNE COMME LES AUTRES. Il a ete une case a
         # cocher separee ; ezvk : « checkbox also record my mic is useless as
         # your voice is reflected in main rendered/recorded stream ». Vrai
@@ -299,6 +373,10 @@ class Window(Gtk.ApplicationWindow):
                 textes.append(("%s — %s" % (t["label"], t["detail"] or t["label"]))[:90])
             else:
                 textes.append(("%s — %s" % (t["label"], t["detail"]))[:90])
+        # Nothing new: the menu is left alone, open or not.
+        if textes == self.textes_menu:
+            return
+        self.textes_menu = textes
         self.en_reload = True
         try:
             self.sources_menu.set_model(Gtk.StringList.new(
@@ -419,8 +497,10 @@ class Window(Gtk.ApplicationWindow):
         if key is None:
             self.log("pick a source")
             return
+        # ⚠️ NO LANGUAGE SENT: the daemon applies the remembered one, which the
+        # menu writes on change. Sending the menu's value again imposed a stale
+        # one after `geshtu lang en` in a terminal.
         r = call({"cmd": "start", "targets": [key],
-                  "language": self.lang_code(),
                   "locuteurs": int(self.locuteurs.get_value()) or None})
         self.log(r.get("error") or ("recording %s" % r.get("session")))
         self.tick()
@@ -453,7 +533,7 @@ class Window(Gtk.ApplicationWindow):
         self.recharge = False
 
     def set_traducteur(self, _drop, _param) -> None:
-        if getattr(self, "recharge", False):
+        if self.recharge:
             return
         i = self.traducteur.get_selected()
         if not 0 <= i < len(self.traducteurs):
@@ -485,7 +565,7 @@ class Window(Gtk.ApplicationWindow):
             if not r.get("ok"):
                 self.log(r.get("error", "traduction impossible"))
             elif not r.get("voix"):
-                self.log("sortie système : sous-titres seulement (la voix se "
+                self.log("sortie système ou micro : sous-titres seulement (la voix se "
                          "retraduirait elle-même en boucle)")
         self.tick()
 
@@ -511,7 +591,10 @@ class Window(Gtk.ApplicationWindow):
         self.tick()
 
     def on_resumer(self, _button) -> None:
-        r = call({"cmd": "resumer", "language": self.lang_code()})
+        # The remembered language, asked now: `resumer` without one keeps the
+        # session's, and the menu may be stale (changed from a terminal).
+        langue = call({"cmd": "get-language"}).get("language")
+        r = call({"cmd": "resumer", "language": langue})
         self.log(r.get("error") or "résumé de %s en file" % r.get("session"))
         self.tick()
 
@@ -538,7 +621,7 @@ class Window(Gtk.ApplicationWindow):
             if not path:
                 return
             r = call({"cmd": "start", "targets": ["file:" + path],
-                      "language": self.lang_code()})
+                      "locuteurs": int(self.locuteurs.get_value()) or None})
             if not r.get("ok"):
                 self.log(r.get("error", "could not open it"))
                 return
@@ -560,13 +643,37 @@ class Window(Gtk.ApplicationWindow):
         self.tick()
 
     # ---------------------------------------------------------------- state
+    def style(self, classe: str | None) -> None:
+        for c in ("suggested-action", "destructive-action"):
+            self.button.remove_css_class(c)
+        if classe:
+            self.button.add_css_class(classe)
+
     def tick(self) -> bool:
+        # One status in flight at a time: a slow daemon used to pile up one
+        # thread per second.
+        if self.en_vol:
+            return True
+        self.en_vol = True
+
         def work():
-            GLib.idle_add(self.apply, call({"cmd": "status"}))
+            try:
+                r = client.call({"cmd": "status"}, timeout=5)
+            except (client.DemonInjoignable, ValueError) as exc:
+                r = {"injoignable": str(exc)}
+            GLib.idle_add(self.apply, r)
         threading.Thread(target=work, daemon=True).start()
         return True
 
     def apply(self, r) -> bool:
+        self.en_vol = False
+        if "injoignable" in r:
+            # ⚠️ SAID, NOT GUESSED: no answer is not « idle ».
+            self.state.set_text("démon injoignable -- %s" % r["injoignable"])
+            for w in (self.button, self.openfile, self.resumer, self.abandonner,
+                      self.traduire, self.lire, self.lire_sel, self.lire_stop):
+                w.set_sensitive(False)
+            return False
         mode, self.action = etat_demon.depuis(r)
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))
@@ -574,21 +681,20 @@ class Window(Gtk.ApplicationWindow):
             self.state.set_text("recording %s   %s"
                                 % (r["recording"], hms(r.get("duration", 0))))
             self.button.set_label("Stop and transcribe")
-            self.button.remove_css_class("suggested-action")
-            self.button.add_css_class("destructive-action")
+            self.style("destructive-action")
         elif mode in ("dictating", "commanding"):
             self.state.set_text("dictée en cours" if mode == "dictating" else "commande en cours")
             self.button.set_label("Arrêter sans transcrire")
-            self.button.remove_css_class("suggested-action")
-            self.button.add_css_class("destructive-action")
+            self.style("destructive-action")
         elif mode == "processing":
             self.state.set_text("processing %s on the accelerator" % r["processing"])
             self.button.set_label("working…")
+            # Was left red from the recording just stopped.
+            self.style(None)
         else:
             self.state.set_text("idle")
             self.button.set_label("Start recording")
-            self.button.remove_css_class("destructive-action")
-            self.button.add_css_class("suggested-action")
+            self.style("suggested-action")
         self.button.set_sensitive(self.action != "wait")
         self.openfile.set_sensitive(not self.busy and not self.recording)
         self.resumer.set_sensitive(not self.busy and not self.recording)
@@ -598,12 +704,18 @@ class Window(Gtk.ApplicationWindow):
         self.ecran.set_sensitive(not self.recording)
         tr = r.get("traduction") or {}
         self.traduction_active = tr.get("etat") == "running"
-        if self.traducteurs == ["—"]:
+        # Asked again while the daemon offers none -- every 30 s, not on the
+        # GTK thread every second.
+        if self.traducteurs == ["—"] and time.monotonic() - self.traducteurs_essai > 30:
+            self.traducteurs_essai = time.monotonic()
             self.charge_traducteurs()
         self.sources_menu.set_sensitive(not self.recording and not self.traduction_active)
         self.traduire.set_label("⏹ Arrêter la traduction" if self.traduction_active
                                 else "🌐 Traduire en direct")
-        self.traduire.set_sensitive(not self.recording and not self.busy)
+        # A running translation can always be stopped, whatever else happens
+        # (a summary queued from the CLI used to grey this button out).
+        self.traduire.set_sensitive(self.traduction_active
+                                    or not (self.recording or self.busy))
         # ⚠️ LA TRANSCRIPTION EN DIRECT D'UN ENREGISTREMENT, en blocs par
         # locuteur (direct.py). ezvk : « je souhaite voir la transcription en
         # temps réel dans la fenêtre », « on tranche par locuteur ». Elle prend
@@ -611,29 +723,29 @@ class Window(Gtk.ApplicationWindow):
         # jusqu'à une traduction ou un nouvel enregistrement.
         blocs = (r.get("direct") or {}).get("blocs") or []
         if blocs and not self.traduction_active:
-            signe = (len(blocs), len(blocs[-1]["texte"]))
-            if signe != getattr(self, "vu_direct", None):
-                buf = self.sous_titres.get_buffer()
-                buf.set_text("\n\n".join(
+            # The speakers too: « Nommer » during a recording renames blocks
+            # that are already there (direct._blocs applies the names).
+            signe = (len(blocs), blocs[-1]["debut"], len(blocs[-1]["texte"]),
+                     tuple(b["qui"] for b in blocs))
+            if signe != self.vu_direct:
+                self.redessine_st("\n\n".join(
                     "%s — %s\n%s" % (b["qui"], b["debut"], b["texte"]) for b in blocs))
-                self.sous_titres.scroll_to_mark(
-                    buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
                 self.vu_direct = signe
                 self.vu = -1          # la traduction redessinera quand elle reprendra la zone
         lignes = tr.get("lignes") or []
-        if blocs and not self.traduction_active:
-            pass
-        elif len(lignes) != self.vu or (lignes and not self.traduction_active and self.vu == 0):
-            buf = self.sous_titres.get_buffer()
+        # ⚠️ A SIGNATURE, NOT THE COUNT: the daemon sends its last 40 lines
+        # only (traduction.py), so from the 40th sentence on the count no
+        # longer changed and the subtitles stopped.
+        signe_tr = ((len(lignes), lignes[-1]["quand"], lignes[-1]["traduction"])
+                    if lignes else (0,))
+        if not (blocs and not self.traduction_active) and signe_tr != self.vu:
             # ⚠️ LA TRADUCTION SEULE. ezvk : « il met les deux langues dans le
             # transcript ». L'original ne revient que si la traduction a échoué,
             # pour ne pas perdre la phrase.
-            buf.set_text("\n".join(
+            self.redessine_st("\n".join(
                 "%s  %s" % (l["quand"], l["traduction"] or "(%s)" % l["original"])
                 for l in lignes))
-            self.sous_titres.scroll_to_mark(
-                buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
-            self.vu = len(lignes)
+            self.vu = signe_tr
         lec = r.get("lecture") or {}
         etat = lec.get("etat", "idle")
         self.lire.set_label({
@@ -647,11 +759,12 @@ class Window(Gtk.ApplicationWindow):
             self.lire.set_label(("⏸ Pause" if etat == "playing" else "▶ Reprendre")
                                 + " — " + (lec.get("titre") or "")[:40])
         self.lire_stop.set_sensitive(etat in ("playing", "paused", "preparing"))
-        buf = self.view.get_buffer()
-        known = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
-        for line in r.get("log", []):
-            if line not in known:
-                self.log(line)
+        # The daemon sends its last lines: show what follows the overlap with
+        # the previous answer (client.nouvelles_lignes).
+        recues = list(r.get("log", []))
+        for line in client.nouvelles_lignes(self.log_demon, recues):
+            self.log(line)
+        self.log_demon = recues
         return False
 
 
@@ -669,7 +782,10 @@ def main() -> int:
     quit_action.connect("activate", lambda *_: app.quit())
     app.add_action(quit_action)
     app.set_accels_for_action("app.quit", ["<Control>q", "<Control>w"])
-    app.connect("activate", lambda a: Window(a).present())
+    # ⚠️ ONE WINDOW. Each click on the icon starts geshtu-gui, which activates
+    # this instance: a new Window per activation stacked windows, each with its
+    # own 1 Hz poll.
+    app.connect("activate", lambda a: (a.get_active_window() or Window(a)).present())
     return app.run(None)
 
 

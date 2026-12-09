@@ -30,16 +30,12 @@ import os
 import subprocess
 import threading
 
-import gi
-
 from gi.repository import Gio    # noqa: E402
 from gi.repository import GLib   # noqa: E402
 
+from geshtu import client       # noqa: E402
 from geshtu import etat         # noqa: E402
-from geshtu.cli import call      # noqa: E402
-from geshtu.cli import hms       # noqa: E402
-
-assert gi  # imported for the typelib side effect
+from geshtu.client import hms    # noqa: E402
 
 # ⚠️ UN SEUL CHEMIN, ET LE JOURNAL DU SHELL EST TROMPEUR SUR CE POINT.
 # Il consigne « tray probe failed ... /org/ayatana/NotificationItem : Object
@@ -126,7 +122,6 @@ XML = """
 class Item:
 
     def __init__(self):
-        self.recording = False
         # ⚠️ MINIMAL GUI PIECES, NOT A REDESIGN. `listening` is a superset of
         # `recording` -- true during a meeting recording OR a dictation OR a
         # voice command -- and drives the ICON (LIVE vs IDLE). `recording`
@@ -134,11 +129,11 @@ class Item:
         # existing LIVE icon and NeedsAttention status are reused as-is, no
         # new asset drawn.
         self.listening = False
-        self.busy = False
         # What the daemon says a middle click does (geshtu/etat.py).
         self.action = "start"
         self.summary = "idle"
         self.status = "Active"
+        self.en_vol = False
 
         self.node = Gio.DBusNodeInfo.new_for_xml(XML)
         self.conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -193,13 +188,18 @@ class Item:
         return None
 
     def on_call(self, _conn, _sender, _path, _iface, method, _params, invocation):
-        if method == "Activate":
-            subprocess.Popen(["geshtu-gui"], start_new_session=True)
-        elif method == "SecondaryActivate":
-            self.toggle()
-        elif method == "ContextMenu":
-            subprocess.Popen(["geshtu-gui"], start_new_session=True)
-        invocation.return_value(None)
+        # ⚠️ THE HOST ALWAYS GETS ITS ANSWER. A daemon gone, or geshtu-gui
+        # missing from the service's PATH, used to raise before it and leave
+        # the host waiting on a dead click.
+        try:
+            if method in ("Activate", "ContextMenu"):
+                subprocess.Popen(["geshtu-gui"], start_new_session=True)
+            elif method == "SecondaryActivate":
+                self.toggle()
+        except Exception as exc:                         # noqa: BLE001
+            print("geshtu-tray: %s failed: %s" % (method, exc), flush=True)
+        finally:
+            invocation.return_value(None)
 
     def emit(self, signal, args=None) -> None:
         self.conn.emit_signal(None, PATH, "org.kde.StatusNotifierItem",
@@ -214,28 +214,42 @@ class Item:
         if self.action == "wait":
             return
         if self.action in ("stop", "discard"):
-            call({"cmd": "stop"})
+            client.call({"cmd": "stop"}, timeout=30)
         else:
             # ⚠️ NO SOURCE PICKER HERE, and that is deliberate: an application
             # stream cannot be chosen from an icon, and guessing one would
             # record the wrong thing silently. Without a prior choice the
             # daemon refuses and says so; the window is where one chooses.
             # No language here: the daemon's remembered choice applies.
-            call({"cmd": "start", "targets": ["default:output"]})
+            client.call({"cmd": "start", "targets": ["default:output"]}, timeout=30)
         self.tick()
 
     # ------------------------------------------------------------- state
     def tick(self) -> bool:
+        # One status in flight at a time, and a dead daemon is said, never
+        # read as « idle » (geshtu/client.py).
+        if self.en_vol:
+            return True
+        self.en_vol = True
+
         def work():
-            GLib.idle_add(self.apply, call({"cmd": "status"}))
+            try:
+                r = client.call({"cmd": "status"}, timeout=5)
+            except (client.DemonInjoignable, ValueError) as exc:
+                r = {"injoignable": str(exc)}
+            GLib.idle_add(self.apply, r)
         threading.Thread(target=work, daemon=True).start()
         return True
 
     def apply(self, r) -> bool:
-        was_listening, was_status = self.listening, self.status
+        self.en_vol = False
+        was = self.listening, self.status, self.summary
+        if "injoignable" in r:
+            self.action, self.listening = "wait", False
+            self.summary, self.status = "démon injoignable", "Active"
+            self._signale(*was)
+            return False
         mode, self.action = etat.depuis(r)
-        self.recording = mode == "recording"
-        self.busy = bool(r.get("processing"))
         # ⚠️ MINIMAL GUI PIECES, NOT A REDESIGN: no new icon asset, no new
         # window. Every capture mode shares the exact LIVE-icon /
         # NeedsAttention machinery already built for meeting recording --
@@ -256,12 +270,17 @@ class Item:
         else:
             self.summary = "idle"
             self.status = "Active"
+        self._signale(*was)
+        return False
+
+    def _signale(self, was_listening, was_status, was_summary) -> None:
         if self.listening != was_listening:
             self.emit("NewIcon")
         if self.status != was_status:
             self.emit("NewStatus", GLib.Variant("(s)", (self.status,)))
-        self.emit("NewToolTip")
-        return False
+        # Only on change: it went out every 3 s at rest.
+        if self.summary != was_summary:
+            self.emit("NewToolTip")
 
 
 def main() -> int:
