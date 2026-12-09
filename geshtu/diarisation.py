@@ -248,7 +248,9 @@ def _interdits(contexte, pas_trame):
     a tous les autres -- quadratique sur toute la reunion, pour ne garder que
     des paires d une meme fenetre. Memes paires, dans le meme ordre.
     """
-    assert all(a[0] <= b[0] for a, b in zip(contexte, contexte[1:])), "contexte non range"
+    # Une erreur levee, pas un assert : `python -O` retire les assert.
+    if any(a[0] > b[0] for a, b in zip(contexte, contexte[1:])):
+        raise ValueError("contexte non range par fenetre")
     interdits = []
     for i in range(len(contexte)):
         for j in range(i + 1, len(contexte)):
