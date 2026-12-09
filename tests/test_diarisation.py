@@ -37,6 +37,15 @@ def test_forbidden_pairs_identical():
         assert diarisation._interdits(contexte, pas) == anciens_interdits(contexte, pas)
 
 
+def test_forbidden_pairs_refuse_an_unsorted_context():
+    """The early stop holds only if excerpts come window by window: out of
+    order, a pair was silently missed. Said, rather than wrong."""
+    tout = np.ones(589, dtype=bool)
+    contexte = [(0, tout), (1, tout), (0, tout)]       # window 0 split by window 1
+    with pytest.raises(AssertionError):
+        diarisation._interdits(contexte, 10.0 / 589)
+
+
 class Modele:
     """Stands for the compiled print model: keeps what it was given."""
     def __init__(self):

@@ -194,24 +194,28 @@ def emplacement(session, cfg) -> tuple[pathlib.Path, str]:
     # ⚠️ TWO MEETINGS OF ONE DAY CAN GET THE SAME TITLE (« Point hebdo »). The
     # second one overwrote the notes of the first, and its MP3 -- the only copy
     # of that audio once the WAV were cleared. A name already taken by ANOTHER
-    # session's note gets the start time, then a number. Still the same name
-    # for a given session every time it is asked: the mp3 sink and this one
-    # must agree, before and after a reprocess.
+    # session's note or MP3 gets the start time, then a number. The mp3 sink
+    # and this one ask in turn and must agree: the name changes only if the
+    # other session's files go, and the old note is then found by its id.
     essai, n = base + "-" + time.strftime("%H%M", time.localtime(session.started)), 1
     candidat = base
-    while _autre_seance(out, candidat, session.id):
+    while _autre_seance(out, candidat, session):
         candidat = essai if n == 1 else "%s-%d" % (essai, n)
         n += 1
     return out, candidat
 
 
-def _autre_seance(out: pathlib.Path, base: str, mien: str) -> bool:
-    """A note under this base name exists and belongs to another session."""
+def _autre_seance(out: pathlib.Path, base: str, session) -> bool:
+    """A note under this base name exists and belongs to another session --
+    or an MP3 that is not this session's audio: a note deleted by hand leaves
+    its audio, which the mp3 sink rightly refuses to overwrite. Seen as free,
+    the name was refused at every reprocess: no MP3, the WAV kept for good."""
     for fin in ("-transcription.md", "-resume.md"):
         autre = _id_de(out / (base + fin))
-        if autre is not None and autre != mien:
+        if autre is not None and autre != session.id:
             return True
-    return False
+    son = out / (base + ".mp3")
+    return son.exists() and not (session.audio and pathlib.Path(session.audio) == son)
 
 
 def _lien_audio(session, out: pathlib.Path) -> list[str]:

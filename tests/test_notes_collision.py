@@ -1,8 +1,11 @@
 """markdown/mp3: two sessions with the same title on the same day keep their
 own notes and their own MP3."""
+import pathlib
 import subprocess
 import time
 import types
+
+import pytest
 
 from geshtu import models
 from geshtu.builtin import markdown, mp3
@@ -56,10 +59,34 @@ def test_mp3_never_overwrites_another_recording(tmp_path, monkeypatch):
     b = seance(tmp_path, "2026-12-09_14-05", 14)
     monkeypatch.setattr(mp3.audio, "ensure_mixed", lambda *a: True)
 
-    def ffmpeg(*a, **k):
-        raise AssertionError("ffmpeg was about to write over %s" % autre.name)
+    cibles = []
+
+    class Arret(Exception):
+        pass
+
+    def ffmpeg(cmd, **k):
+        cibles.append(cmd[-1])
+        raise Arret
     monkeypatch.setattr(subprocess, "run", ffmpeg)
-    mp3.Mp3Sink().deliver(b, cfg, journal.append)
+    with pytest.raises(Arret):
+        mp3.Mp3Sink().deliver(b, cfg, journal.append)
     assert autre.read_bytes() == b"ID3 the only copy"
-    assert b.audio is None
-    assert any("not this session's" in line for line in journal)
+    # The name is seen as taken: B's MP3 goes beside it, under its own name.
+    assert [pathlib.Path(c).name for c in cibles] == ["2026-12-09-point-hebdo-1405.mp3.part"]
+
+
+def test_an_mp3_left_alone_still_takes_its_name(tmp_path):
+    """A's note was deleted by hand, its MP3 kept: B must not get that name
+    (the mp3 sink would refuse it on every reprocess -- no MP3, WAV for good)."""
+    cfg = config(tmp_path)
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "2026-12-09-point-hebdo.mp3").write_bytes(b"ID3 audio de A")
+    b = seance(tmp_path, "2026-12-09_14-05", 14)
+    assert markdown.emplacement(b, cfg)[1] == "2026-12-09-point-hebdo-1405"
+    b.audio = notes / "2026-12-09-point-hebdo-1405.mp3"
+    b.audio.write_bytes(b"ID3 audio de B")      # its own MP3 does not move it on
+    assert markdown.emplacement(b, cfg)[1] == "2026-12-09-point-hebdo-1405"
+    a = seance(tmp_path, "2026-12-09_09-05", 9)
+    a.audio = notes / "2026-12-09-point-hebdo.mp3"
+    assert markdown.emplacement(a, cfg)[1] == "2026-12-09-point-hebdo"

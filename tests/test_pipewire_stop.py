@@ -48,3 +48,26 @@ def test_stop_does_not_wait_for_an_exited_recorder(tmp_path, monkeypatch):
     assert time.time() - t0 < 2.0                   # was the full 5 s
     p.wait(timeout=1)
     assert etat(p.pid) == ""                        # gone, not left as a zombie
+
+
+def test_pid_zero_reaps_no_other_child():
+    """waitpid(0) reaps ANY child of the group: another thread's ffmpeg lost
+    its exit code to a pid file holding 0."""
+    p = subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"])
+    fin = time.time() + 10
+    while etat(p.pid) != "Z" and time.time() < fin:
+        time.sleep(0.01)
+    assert pipewire._alive(0) is False and pipewire._alive(-1) is False
+    assert p.wait(timeout=5) == 3
+
+
+def test_stop_signals_no_group(tmp_path, monkeypatch):
+    """kill(0) is the daemon's own group, kill(-1) every process of the user."""
+    s = models.Session(id="x", root=tmp_path, language="fr", started=0.0)
+    (tmp_path / "a.pid").write_text("0")
+    (tmp_path / "b.pid").write_text("-1")
+    envoyes = []
+    monkeypatch.setattr(pipewire.os, "kill", lambda pid, sig: envoyes.append(pid))
+    monkeypatch.setattr(pipewire.PipeWireSource, "_cut_links", lambda self, s: None)
+    pipewire.PipeWireSource().stop(s)
+    assert envoyes == []

@@ -157,8 +157,11 @@ def debut_data(f) -> int | None:
     Only the ids are trusted while walking: the size of a file still being
     recorded is not final, but the chunks before its samples are. A header
     that cannot be walked (not RIFF, a size past the end) falls back to the
-    search, which is what every reader here did before.
+    search, which is what every reader here did before. A walk that reaches
+    the end of the file with no `data` met is a header still being written:
+    None, not the search -- it would find « data » in a LIST chunk.
     """
+    fin = f.seek(0, 2)
     f.seek(0)
     tete = f.read(12)
     if tete[:4] == b"RIFF" and tete[8:12] == b"WAVE":
@@ -167,6 +170,8 @@ def debut_data(f) -> int | None:
             f.seek(pos)
             chunk = f.read(8)
             if len(chunk) < 8:
+                if pos <= fin:
+                    return None
                 break
             if chunk[:4] == b"data":
                 return pos + 8

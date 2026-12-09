@@ -50,3 +50,27 @@ def test_server_down_midway_keeps_what_was_heard(tmp_path, monkeypatch):
     assert [s.text for s in session.segments] == ["tranche 0", "tranche 1", "tranche 2"]
     assert appels == list(range(8))                 # five failures in a row, then stop
     assert any("7 slices lost (840 s)" in line for line in journal)
+
+
+def test_short_meeting_with_the_server_down_fails_the_stage(tmp_path, monkeypatch):
+    # 3 slices, all failing: fewer than SUITE in a row, still nothing heard
+    session, cfg, appels = montage(tmp_path, monkeypatch, lambda i: True)
+    monkeypatch.setattr(asr.audio, "duration", lambda *a: 360.0)
+    monkeypatch.setattr(asr.audio, "silence_cuts", lambda *a: [120.0, 240.0])
+    with pytest.raises(RuntimeError):
+        asr.Transcribe().run(session, cfg, lambda *a: None)
+    assert appels == [0, 1, 2]
+
+
+def test_a_slice_ffmpeg_cannot_cut_is_a_hole(tmp_path, monkeypatch):
+    session, cfg, _ = montage(tmp_path, monkeypatch, lambda i: False)
+
+    def coupe(src, dst, a, b, rate):
+        if dst.stem == "004":
+            raise asr.audio.subprocess.CalledProcessError(1, ["ffmpeg"])
+        return dst
+    monkeypatch.setattr(asr.audio, "slice_out", coupe)
+    journal = []
+    asr.Transcribe().run(session, cfg, journal.append)
+    assert len(session.segments) == 9
+    assert any("1 slices lost (120 s)" in line for line in journal)

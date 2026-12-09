@@ -40,17 +40,22 @@ class Transcribe:
         # failure can take a full timeout: after SUITE failures in a row the
         # stage stops -- raising when nothing was transcribed at all (the
         # stage then failed, as before), keeping what it has otherwise.
+        # ⚠️ AND A SHORT MEETING WHERE EVERY SLICE FAILED fails too: three
+        # slices never make SUITE in a row, and an empty transcript is not a
+        # success. The slice is a hole whether ffmpeg or the server failed.
         perdues: list[tuple[float, float]] = []
         de_suite = 0
         for i, (start, end) in enumerate(bounds):
-            piece = audio.slice_out(session.mixed, work / ("%03d.wav" % i),
-                                    start, end, cfg.rate)
             try:
+                piece = audio.slice_out(session.mixed, work / ("%03d.wav" % i),
+                                        start, end, cfg.rate)
                 text = engines.transcribe(engine, piece, session.langue_entree or None)
             except Exception as exc:                     # noqa: BLE001
                 perdues.append((start, end))
                 de_suite += 1
                 report("  slice %d/%d failed: %s" % (i + 1, len(bounds), exc))
+                if de_suite == len(bounds):
+                    raise
                 if de_suite >= SUITE:
                     if not session.segments:
                         raise

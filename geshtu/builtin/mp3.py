@@ -45,9 +45,9 @@ class Mp3Sink:
         mp3 = out / (base + ".mp3")
         tmp = out / (base + ".mp3.part")
         # ⚠️ NEVER OVER ANOTHER RECORDING. This session has no MP3 yet (checked
-        # above), so one under this name is someone else's -- a note deleted by
-        # hand leaves its audio, and emplacement() no longer sees the name as
-        # taken. Its WAV may be gone: it is the only copy.
+        # above), so one under this name is someone else's. emplacement() sees
+        # such a name as taken; this stays as the last guard (one written in
+        # between). Its WAV may be gone: it is the only copy.
         if mp3.exists():
             report("%s already exists and is not this session's -- WAV kept" % mp3.name)
             return

@@ -324,6 +324,10 @@ class PipeWireSource:
         ⚠️ ONLY WHEN THAT TITLE NAMES ONE STREAM: never « AudioStream » nor an
         empty one, never among two candidates. A reloaded tab with a generic
         title is no longer followed -- silence rather than the next tab.
+
+        ⚠️ AND THAT SILENCE IS SAID, never implicit: the watcher writes each
+        loss and each recovery to perdu.log in the session folder, read by
+        suivi() for the daemon's status and its stop report.
         """
         spec = {
             "node": node_id,
@@ -343,9 +347,13 @@ class PipeWireSource:
 
     def stop(self, session) -> None:
         pids = []
+        # ⚠️ ONLY REAL PIDS. kill(0) signals the daemon's own group, kill(-1)
+        # every process of the user; waitpid(0) reaps any child of ours.
         for f in sorted(session.root.glob("*.pid")):
             try:
-                pids.append(int(f.read_text().strip()))
+                pid = int(f.read_text().strip())
+                if pid > 0:
+                    pids.append(pid)
             except (OSError, ValueError):
                 pass
             f.unlink(missing_ok=True)
@@ -507,10 +515,21 @@ def resolve(objs, props_of):
     return []
 
 
+def note(quoi):
+    with (root / "perdu.log").open("a") as fh:
+        fh.write("{:.0f} {} {}\\n".format(time.time(), quoi, spec.get("node")))
+
+
+perdu = False
 while (root / "watch.pid").exists():
     objs = dump()
     props_of = {o.get("id"): ((o.get("info") or {}).get("props") or {}) for o in objs}
     nodes = resolve(objs, props_of)
+    # One stream followed: its loss is written down, and so is its recovery.
+    # A whole application playing nothing for a while is not a loss.
+    if not spec.get("appli") and bool(nodes) == perdu:
+        perdu = not nodes
+        note("perdu" if perdu else "repris")
     if nodes:
         tap = {}
         for o in objs:
@@ -539,6 +558,18 @@ while (root / "watch.pid").exists():
 """ % SINK
 
 
+def suivi(root) -> dict:
+    """What the watcher wrote about the stream it follows: {"perdu": lost
+    right now, "pertes": how many times}. Nothing written, nothing lost."""
+    try:
+        lignes = (root / "perdu.log").read_text().split("\n")
+    except OSError:
+        return {"perdu": False, "pertes": 0}
+    etats = [ligne.split()[1] for ligne in lignes if len(ligne.split()) >= 2]
+    return {"perdu": bool(etats) and etats[-1] == "perdu",
+            "pertes": etats.count("perdu")}
+
+
 def _alive(pid: int) -> bool:
     """⚠️ A CHILD THAT EXITED IS A ZOMBIE UNTIL SOMEONE WAITS FOR IT, and
     kill(pid, 0) succeeds on a zombie. pw-record and the watcher are this
@@ -546,6 +577,8 @@ def _alive(pid: int) -> bool:
     whole five seconds after they had exited, unless another thread happened
     to start a subprocess (which reaps them) meanwhile. Reaped here first; a
     recorder left by a previous daemon is not our child and is only probed."""
+    if pid <= 0:                                    # a group, not a process
+        return False
     try:
         if os.waitpid(pid, os.WNOHANG)[0] == pid:
             return False
