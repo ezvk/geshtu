@@ -38,6 +38,13 @@ class Mp3Sink:
         out.mkdir(parents=True, exist_ok=True)
         mp3 = out / (base + ".mp3")
         tmp = out / (base + ".mp3.part")
+        # ⚠️ NEVER OVER ANOTHER RECORDING. This session has no MP3 yet (checked
+        # above), so one under this name is someone else's -- a note deleted by
+        # hand leaves its audio, and emplacement() no longer sees the name as
+        # taken. Its WAV may be gone: it is the only copy.
+        if mp3.exists():
+            report("%s already exists and is not this session's -- WAV kept" % mp3.name)
+            return
         subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                         "-i", str(session.mixed), "-c:a", "libmp3lame",
                         "-b:a", BITRATE, "-ac", "1", "-f", "mp3", str(tmp)],
