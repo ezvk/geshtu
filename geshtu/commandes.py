@@ -42,7 +42,8 @@ def charge_table() -> tuple[dict, pathlib.Path] | tuple[None, None]:
     diffable without a rebuild -- and so the hash-based cache below still
     works against a file that can actually change.
     """
-    for candidat in (pathlib.Path.home() / ".config/geshtu/commandes.json",
+    config = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or (pathlib.Path.home() / ".config"))
+    for candidat in (config / "geshtu/commandes.json",
                      pathlib.Path("/etc/geshtu/commandes.json")):
         if candidat.is_file():
             return json.loads(candidat.read_text()), candidat
@@ -98,7 +99,10 @@ def nombre(texte: str, table: dict) -> str | None:
     m = re.search(r"\b(\d+)\b", texte)
     if m:
         return m.group(1)
-    for mot, val in table.get("chiffres", {}).items():
+    # ⚠️ LONGEST FIRST: the hyphen is a word boundary, so « dix » is found
+    # inside « dix-sept » when it is tried before it.
+    chiffres = table.get("chiffres", {})
+    for mot, val in sorted(chiffres.items(), key=lambda kv: -len(kv[0])):
         if re.search(r"\b%s\b" % re.escape(mot), texte, re.I):
             return str(val)
     return None
@@ -108,6 +112,8 @@ def correspond(texte: str, table: dict, table_path: pathlib.Path,
               embed_engine, seuil: float | None = None) -> dict:
     """Match a transcribed phrase against the table. Always returns a dict;
     `retenu` says whether the match cleared the threshold."""
+    if not any(c.get("formulations") for c in table.get("commandes", [])):
+        return {"retenu": False, "id": "", "score": 0.0, "prochains": []}
     ref = reference(table, table_path, embed_engine)
     v = engines.embed(embed_engine, [texte])[0]
     scores = sorted(((_cosine(v, ref["vecs"][i]), ref["ids"][i])
@@ -176,12 +182,15 @@ def execute(action: str) -> tuple[bool, str]:
     """
     env = dict(os.environ)
     if not env.get("MANGO_INSTANCE_SIGNATURE"):
-        base = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000"))
+        base = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid())
         socks = sorted(base.glob("mango-*.sock"))
         if socks:
             env["MANGO_INSTANCE_SIGNATURE"] = str(socks[0])
-    r = subprocess.run(["sh", "-c", action], env=env, capture_output=True,
-                       text=True, timeout=20)
+    try:
+        r = subprocess.run(["sh", "-c", action], env=env, capture_output=True,
+                           text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return False, "no answer after 20 s"
     if r.returncode != 0:
         return False, (r.stderr or r.stdout or "").strip()[:120]
     return True, ""

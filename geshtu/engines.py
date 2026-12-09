@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import pathlib
+import urllib.error
 import urllib.request
 import re
 import uuid
@@ -28,9 +29,16 @@ def endpoint_for(saisie: str, configured: str) -> str:
         url = "http://" + url
     if re.search(r"/v[13]/.+", url):
         return url
-    base = re.sub(r"/v[13]$", "", url.rstrip("/"))
-    m = re.search(r"/v[13]/.*$", configured)
-    return base + (m.group(0) if m else "/v1/chat/completions")
+    url = url.rstrip("/")
+    m = re.search(r"(/v[13])(/.*)$", configured)
+    version, route = m.groups() if m else ("/v1", "/chat/completions")
+    # ⚠️ A VERSION TYPED IN IS KEPT. « http://utu:8080/v1 » used to lose its
+    # /v1 for the configured /v3 -- OVMS's route, which llama-server does not
+    # serve -- and the probe still passed (it falls back to /v1/models), so
+    # the summary failed with a 404 an hour later.
+    if re.search(r"/v[13]$", url):
+        return url + route
+    return url + version + route
 
 
 def available(engine) -> list[dict]:
@@ -55,26 +63,38 @@ def available(engine) -> list[dict]:
     try:
         with urllib.request.urlopen(base + "/v1/config", timeout=10) as resp:
             raw = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:               # answers, but is not OVMS
+        return _listes(base, exc)
+    # ⚠️ NO ANSWER AT ALL IS NOT « ANOTHER KIND OF SERVER ». Asking /v1/models
+    # of a host that did not answer /v1/config waited 10 s more for the same
+    # silence, before every job (_verifier_modeles) and in `geshtu models`.
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError("%s unreachable: %s" % (base, exc))
     except Exception as exc:                            # noqa: BLE001
-        # ⚠️ /v1/config IS OVMS ONLY. Any other OpenAI-compatible server
-        # (LiteLLM, llama-server, vLLM) lists on /v1/models instead, and has no
-        # per-model state to report: "listed" says exactly that -- the name is
-        # routable, nothing is claimed about whether it is loaded. Without this,
-        # pointing an engine at LiteLLM showed "unreachable" for a server that
-        # answers every request.
-        try:
-            with urllib.request.urlopen(base + "/v1/models", timeout=10) as resp:
-                listed = json.loads(resp.read()).get("data") or []
-        except Exception:                               # noqa: BLE001
-            raise RuntimeError("%s unreachable: %s" % (base, exc))
-        return [{"name": m["id"], "state": "listed"}
-                for m in sorted(listed, key=lambda m: m["id"])]
+        return _listes(base, exc)
     out = []
     for name, info in sorted(raw.items()):
         versions = info.get("model_version_status") or []
         state = versions[0].get("state") if versions else "?"
         out.append({"name": name, "state": state})
     return out
+
+
+def _listes(base: str, exc: Exception) -> list[dict]:
+    """A server that answered /v1/config with something else than OVMS's map."""
+    # ⚠️ /v1/config IS OVMS ONLY. Any other OpenAI-compatible server
+    # (LiteLLM, llama-server, vLLM) lists on /v1/models instead, and has no
+    # per-model state to report: "listed" says exactly that -- the name is
+    # routable, nothing is claimed about whether it is loaded. Without this,
+    # pointing an engine at LiteLLM showed "unreachable" for a server that
+    # answers every request.
+    try:
+        with urllib.request.urlopen(base + "/v1/models", timeout=10) as resp:
+            listed = json.loads(resp.read()).get("data") or []
+    except Exception:                               # noqa: BLE001
+        raise RuntimeError("%s unreachable: %s" % (base, exc))
+    return [{"name": m["id"], "state": "listed"}
+            for m in sorted(listed, key=lambda m: m["id"])]
 
 
 def transcribe(engine, path: pathlib.Path, language: str | None = None) -> str:
@@ -232,11 +252,10 @@ def chat(engine, prompt: str, system: str = "", max_tokens: int = 1100,
     # this raises by default, and the caller decides whether a cut answer is
     # better than none. It is NOT the caller's job to guess: the flag makes
     # the choice visible at the call site.
-    texte = (choice.get("message") or {}).get("content", "").strip()
-    if choice.get("finish_reason") == "length":
-        if not allow_truncated:
-            raise RuntimeError("answer truncated (max_tokens=%d)" % max_tokens)
-        return texte
+    # `or ""`: a server may send "content": null (a refusal, a tool call).
+    texte = ((choice.get("message") or {}).get("content") or "").strip()
+    if choice.get("finish_reason") == "length" and not allow_truncated:
+        raise RuntimeError("answer truncated (max_tokens=%d)" % max_tokens)
     return texte
 
 

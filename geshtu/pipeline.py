@@ -46,6 +46,11 @@ def process(session: "Session", cfg: "Config", report=print,
     the sinks, which report nothing before writing. On abort the sinks do NOT
     run -- they are what clears the session folder -- so the WAVs stay and
     `reprocess` can take the run up again.
+
+    ⚠️ ONCE THE SINKS HAVE STARTED, THEY FINISH. They get the plain report,
+    not the one that raises: an abort landing during `mp3` -- after it had
+    deleted the WAVs -- used to stop the run before `markdown`, and the log
+    then said « the audio is kept », which was no longer true.
     """
     dit = report
 
@@ -58,14 +63,14 @@ def process(session: "Session", cfg: "Config", report=print,
             verifie()
             dit(line)
     try:
-        return _process(session, cfg, report, stages, verifie)
+        return _process(session, cfg, report, stages, verifie, livre=dit)
     except Abandon:
         session.save()
         dit("abandoned -- nothing written; the audio is kept, reprocess to start again")
         return False
 
 
-def _process(session, cfg, report, stages, verifie=lambda: None) -> bool:
+def _process(session, cfg, report, stages, verifie=lambda: None, livre=None) -> bool:
     available = plugins.stages()
     for name in (cfg.stages if stages is None else stages):
         stage = available.get(name)
@@ -81,8 +86,8 @@ def _process(session, cfg, report, stages, verifie=lambda: None) -> bool:
             return False
         session.save()
 
-    verifie()
-    deliver(session, cfg, report)
+    verifie()                       # the last point where an abort is taken
+    deliver(session, cfg, livre or report)
     return True
 
 

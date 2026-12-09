@@ -67,6 +67,10 @@ class State:
         self.commande_session: models.Session | None = None
         self.source_name = "pipewire"
         self.busy = ""                       # non-empty while a stage runs
+        # ⚠️ WHAT THE WORKER IS REALLY DOING, which `busy` stops saying once an
+        # abandon frees the window: the run goes on until its next progress
+        # line. `noms` and `resumer` ask this one -- the window asks `busy`.
+        self.travail = ""
         # Raised by `abandon` (pipeline.Abandon): the run in progress stops at
         # its next progress line. Cleared when the next run starts.
         self.annule = threading.Event()
@@ -94,10 +98,7 @@ class State:
         return self.cfg.sessions / "engines.json"
 
     def _load_models(self) -> dict:
-        try:
-            return json.loads(self._models_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        return _lis(self._models_path())
 
     # ⚠️ AND WHICH SERVER, chosen the same way. ezvk, 2026-10-04 : « il faut
     # que je puisse saisir l'adresse du llm, comme ça je peux utiliser le
@@ -107,10 +108,7 @@ class State:
         return self.cfg.sessions / "endpoints.json"
 
     def _load_endpoints(self) -> dict:
-        try:
-            return json.loads(self._endpoints_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        return _lis(self._endpoints_path())
 
     def set_endpoint(self, engine: str, saisie: str) -> dict:
         if engine not in self.cfg.engines:
@@ -121,25 +119,32 @@ class State:
         # ⚠️ PROBED BEFORE IT IS KEPT. A typo would otherwise sit there until
         # the next meeting's summary fails, an hour later, with the room gone.
         try:
-            offered = [m["name"] for m in engines.available(trial)]
+            dispo = engines.available(trial)
         except RuntimeError as exc:
             return {"ok": False, "error": str(exc)}
-        if url == configured:
-            self.endpoints.pop(engine, None)
-        else:
-            self.endpoints[engine] = url
-        # The model chosen for the old server rarely exists on the new one
-        # (« general » is a LiteLLM role, Jan names its GGUF). Take the first
-        # it serves rather than keep a name that will 404.
+        offered = [m["name"] for m in dispo]
+        # ⚠️ A BARE HOST GETS THE CONFIGURED VERSION, which is /v3 for an OVMS
+        # engine. Only OVMS answers /v1/config (state != "listed"); any other
+        # server listed on /v1/models does not serve /v3 -- say so now rather
+        # than let every request 404.
+        if "/v3/" in url and dispo and all(m["state"] == "listed" for m in dispo):
+            return {"ok": False, "error": "%s is not OVMS and has no /v3 routes -- "
+                    "type its address with /v1, e.g. %s/v1" % (saisie.strip(), saisie.strip())}
         note = ""
-        current = self.active().engines[engine].model
-        if offered and current not in offered:
-            self.models[engine] = offered[0]
-            self._models_path().parent.mkdir(parents=True, exist_ok=True)
-            self._models_path().write_text(json.dumps(self.models, indent=2))
-            note = " (model -> %s)" % offered[0]
-        self._endpoints_path().parent.mkdir(parents=True, exist_ok=True)
-        self._endpoints_path().write_text(json.dumps(self.endpoints, indent=2))
+        with self.lock:                     # see _retiens()
+            if url == configured:
+                self.endpoints.pop(engine, None)
+            else:
+                self.endpoints[engine] = url
+            # The model chosen for the old server rarely exists on the new one
+            # (« general » is a LiteLLM role, Jan names its GGUF). Take the first
+            # it serves rather than keep a name that will 404.
+            current = self.active().engines[engine].model
+            if offered and current not in offered:
+                self.models[engine] = offered[0]
+                _ecris(self._models_path(), self.models)
+                note = " (model -> %s)" % offered[0]
+            _ecris(self._endpoints_path(), self.endpoints)
         self.report("engine %s at %s%s" % (engine, url, note))
         return {"ok": True, "engine": engine, "endpoint": url,
                 "model": self.active().engines[engine].model}
@@ -158,10 +163,15 @@ class State:
         return self.cfg.sessions / "preferences.json"
 
     def _load_prefs(self) -> dict:
-        try:
-            return json.loads(self._prefs_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        return _lis(self._prefs_path())
+
+    def _retiens(self, cle: str, valeur) -> None:
+        """⚠️ UNDER THE LOCK: the worker (_verifier_modeles) and the socket
+        threads change these maps at the same time; two writers interleaving
+        could write back a choice the other had just replaced."""
+        with self.lock:
+            self.prefs[cle] = valeur
+            _ecris(self._prefs_path(), self.prefs)
 
     def language(self) -> str:
         return (self.prefs.get("language")
@@ -172,9 +182,7 @@ class State:
         if language not in PROMPTS:
             return {"ok": False, "error": "no summary prompts for %r (have: %s)"
                     % (language, ", ".join(sorted(PROMPTS)))}
-        self.prefs["language"] = language
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("language", language)
         self.report("summary language -> %s" % language)
         return {"ok": True, "language": language}
 
@@ -187,9 +195,7 @@ class State:
         # Whisper takes ISO 639-1 codes; anything else fails at the first slice.
         if not re.fullmatch(r"[a-z]{2}", langue or ""):
             return {"ok": False, "error": "a two-letter language code, e.g. fr or en"}
-        self.prefs["langue_entree"] = langue
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("langue_entree", langue)
         self.report("spoken language -> %s" % langue)
         return {"ok": True, "langue_entree": langue}
 
@@ -208,9 +214,7 @@ class State:
         if nom not in self.traducteurs():
             return {"ok": False, "error": "no translator %r (have: %s)"
                     % (nom, ", ".join(self.traducteurs()))}
-        self.prefs["traducteur"] = nom
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("traducteur", nom)
         self.report("translator -> %s" % nom)
         return {"ok": True, "traducteur": nom}
 
@@ -228,9 +232,7 @@ class State:
     def set_ecran(self, actif) -> dict:
         if not isinstance(actif, bool):
             return {"ok": False, "error": "actif must be true or false"}
-        self.prefs["ecran"] = actif
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("ecran", actif)
         self.report("screen capture -> %s (next recording)" % ("on" if actif else "off"))
         return {"ok": True, "ecran": actif}
 
@@ -242,9 +244,7 @@ class State:
         if langue not in traduction.KOKORO:
             return {"ok": False, "error": "no Kokoro voice for %r (have: %s)"
                     % (langue, ", ".join(traduction.KOKORO))}
-        self.prefs["langue_cible"] = langue
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("langue_cible", langue)
         self.report("translate into -> %s" % langue)
         return {"ok": True, "langue_cible": langue}
 
@@ -263,9 +263,9 @@ class State:
             return {"ok": False,
                     "error": "%r does not serve %r (it has: %s)"
                              % (engine, model, ", ".join(offered) or "nothing")}
-        self.models[engine] = model
-        self._models_path().parent.mkdir(parents=True, exist_ok=True)
-        self._models_path().write_text(json.dumps(self.models, indent=2))
+        with self.lock:                     # see _retiens()
+            self.models[engine] = model
+            _ecris(self._models_path(), self.models)
         self.report("engine %s -> %s" % (engine, model))
         return {"ok": True, "engine": engine, "model": model}
 
@@ -281,8 +281,9 @@ class State:
         configured one takes over, and the log says so. An unreachable server
         proves nothing about the name, so the choice is then left alone.
         """
-        changed = False
-        for name, chosen in list(self.models.items()):
+        with self.lock:
+            choisis = list(self.models.items())
+        for name, chosen in choisis:
             if name not in self.cfg.engines:
                 continue
             try:
@@ -291,13 +292,15 @@ class State:
             except RuntimeError:
                 continue
             if offered and chosen not in offered:
-                del self.models[name]
-                changed = True
+                # Probed outside the lock (it may wait 10 s); dropped only if
+                # nobody chose another model meanwhile.
+                with self.lock:
+                    if self.models.get(name) != chosen:
+                        continue
+                    del self.models[name]
+                    _ecris(self._models_path(), self.models)
                 self.report("engine %s: %r is no longer served -> back to %r"
                             % (name, chosen, self.cfg.engines[name].model))
-        if changed:
-            self._models_path().parent.mkdir(parents=True, exist_ok=True)
-            self._models_path().write_text(json.dumps(self.models, indent=2))
 
     def list_models(self) -> dict:
         out = {}
@@ -325,17 +328,24 @@ class State:
         while True:
             session, etapes = self.jobs.get()
             with self.lock:
-                self.busy = session.id
-            self.annule.clear()
+                # ⚠️ CLEARED BEFORE THE RUN IS VISIBLE. Cleared after, an
+                # `abandon` landing in between was wiped and the run went on
+                # while the window said idle.
+                self.annule.clear()
+                self.busy = self.travail = session.id
             try:
                 self._verifier_modeles()
                 pipeline.process(session, self.active(), self.report, etapes,
                                  annule=self.annule)
-            except Exception:                            # noqa: BLE001
+            # ⚠️ BaseException: Config.engine() raises SystemExit for an
+            # undeclared engine, which went through `except Exception`, killed
+            # this thread and left a daemon that answered every command and
+            # processed nothing until restarted.
+            except BaseException:                        # noqa: BLE001
                 self.report(traceback.format_exc())
             finally:
                 with self.lock:
-                    self.busy = ""
+                    self.busy = self.travail = ""
 
     # -- commands -------------------------------------------------------
     def source(self):
@@ -387,7 +397,7 @@ class State:
         # calibration this threshold exists to guard against.
         if audio.is_silent(wav, rms_threshold=350.0):
             return ""
-        return engines.transcribe(self.cfg.engine("asr"), wav, self.langue_entree())
+        return engines.transcribe(self.active().engine("asr"), wav, self.langue_entree())
 
     def _abandonne_courte(self) -> dict | None:
         """End a running dictation or voice command WITHOUT transcribing it.
@@ -421,7 +431,11 @@ class State:
                     except OSError:
                         pass
             self.report("%s : arrêtée sans transcription" % libelle)
-            commandes.dire("%s annulée" % libelle.capitalize())
+            # ⚠️ NOT WAITED FOR: the caller holds our lock, and the
+            # notification is a subprocess of up to 5 s -- during which
+            # every status() of the window and the tray would hang.
+            threading.Thread(target=commandes.dire, args=("%s annulée" % libelle.capitalize(),),
+                             daemon=True).start()
             return {"ok": True, "session": nom, "discarded": True}
         return None
 
@@ -439,7 +453,12 @@ class State:
             commandes.dire("Rien entendu")
             return {"ok": True, "started": False, "text": ""}
         commandes.presse_papier(texte)
-        ok = subprocess.run(["wtype", texte]).returncode == 0
+        # « -- »: a dictation that starts with « - » is text, not an option
+        # (wtype(1): `wtype [OPTION_OR_TEXT]... -- [TEXT]...`).
+        try:
+            ok = subprocess.run(["wtype", "--", texte], timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
         if ok:
             commandes.dire("Dicté", texte[:70])
             self.report("dictée : tapé (%d mots)" % len(texte.split()))
@@ -471,7 +490,7 @@ class State:
             return {"ok": True, "started": False, "text": texte, "matched": False}
 
         seuil = self.cfg.raw.get("dictation", {}).get("threshold")
-        r = commandes.correspond(texte, table, chemin, self.cfg.engine("embed"), seuil)
+        r = commandes.correspond(texte, table, chemin, self.active().engine("embed"), seuil)
         if not r["retenu"]:
             self.report("commande : REJET %.3f « %s » (plus proche : %s)"
                         % (r["score"], texte[:60], r["id"]))
@@ -517,6 +536,10 @@ class State:
 
     def start(self, keys: list[str], language: str, entree: str | None = None,
               locuteurs: int | None = None) -> dict:
+        # Nothing to record: refused, rather than a session with no track
+        # that says « recording » and queues an empty run at stop.
+        if not keys:
+            return {"ok": False, "error": "no target -- see `geshtu targets`"}
         # One capture at a time: both use the same capture sink. Asked BEFORE our
         # lock (see status()).
         if self.traducteur.status()["etat"] != "idle":
@@ -525,8 +548,17 @@ class State:
             if self.session is not None:
                 return {"ok": False, "error": "already recording",
                         "session": self.session.id}
-            root = self.cfg.sessions / time.strftime("%Y-%m-%d_%H-%M")
-            root.mkdir(parents=True, exist_ok=True)
+            # ⚠️ ONE FOLDER PER RECORDING, never shared. Stamped to the
+            # minute, a wrong source stopped and restarted within it reused
+            # the folder and its session.json. The suffix keeps the order of
+            # the names the order of the recordings (13-47 < 13-47_2 < 13-48),
+            # which _derniere_transcrite relies on.
+            base = self.cfg.sessions / time.strftime("%Y-%m-%d_%H-%M")
+            root, n = base, 1
+            while root.exists():
+                n += 1
+                root = base.with_name("%s_%d" % (base.name, n))
+            root.mkdir(parents=True)
             session = models.Session(id=root.name, root=root, language=language,
                                      langue_entree=entree or self.langue_entree(),
                                      locuteurs=locuteurs or None)
@@ -646,7 +678,7 @@ class State:
         with self.lock:
             en_cours = self.session is not None
             session = self.session or self.derniere
-            occupe = session is not None and self.busy == session.id
+            occupe = session is not None and self.travail == session.id
         if en_cours:
             self.direct.nommer(propres)
             return {"ok": True, "session": session.id, "noms": propres, "direct": True}
@@ -657,10 +689,48 @@ class State:
         session.noms = propres
         session.save()
         if session.segments:
-            pipeline.deliver(session, self.active(), self.report)
-            self.report("names applied, note rewritten: %s" % ", ".join(
+            # ⚠️ THROUGH THE QUEUE, never from this socket thread: the worker
+            # may still hold this very session (an abandoned run not yet
+            # stopped), and `mp3` would then delete the WAVs under it. An
+            # empty stage list = the sinks alone, after whatever runs now.
+            self.jobs.put((session, []))
+            self.report("names applied, note queued for rewriting: %s" % ", ".join(
                 "%s = %s" % kv for kv in sorted(propres.items())))
-        return {"ok": True, "session": session.id, "noms": propres}
+        return {"ok": True, "session": session.id, "noms": propres,
+                "queued": bool(session.segments)}
+
+    def arrete_en_cours(self) -> None:
+        """The daemon is stopping (systemd SIGTERM: every deploy, every
+        restart): end what is recording rather than let it die unrecorded.
+
+        ⚠️ NEVER RAISES -- this runs in main()'s finally, before the model
+        servers are stopped. A meeting cut this way is saved with its end and
+        NOT processed (the queue dies with us): the log names the command
+        that takes it up again."""
+        with self.lock:
+            session, self.session = self.session, None
+            courtes = [s for s in (self.dictee_session, self.commande_session) if s]
+            self.dictee_session = self.commande_session = None
+            capture, self.capture_ecran = self.capture_ecran, None
+        for s in ([session] if session else []) + courtes:
+            try:
+                self.source_for(s).stop(s)
+            except Exception:                            # noqa: BLE001
+                pass
+        if session is not None:
+            try:
+                session.ended = time.time()
+                session.save()
+                self.report("daemon stopping during %s: audio kept, `geshtu reprocess %s`"
+                            % (session.id, session.id))
+            except Exception:                            # noqa: BLE001
+                pass
+        for arret in (self.direct.stop, capture.stop if capture else None):
+            try:
+                if arret:
+                    arret()
+            except Exception:                            # noqa: BLE001
+                pass
 
     def status(self) -> dict:
         # ⚠️ READ THE HELPERS' STATE BEFORE TAKING OUR LOCK. They report() (our
@@ -684,6 +754,9 @@ class State:
                 "tracks": [{"kind": t.kind, "source": t.source,
                             "level_db": t.level_db} for t in (s.tracks if s else [])],
                 "processing": self.busy,
+                # Abandoned but not stopped yet: the window is free, the
+                # worker is not -- named, so no client shows a false idle.
+                "abandon": self.travail if (self.travail and not self.busy) else "",
                 # ⚠️ MINIMAL GUI PIECES, NOT A REDESIGN. tray.py's existing
                 # poll picks these up for free; no new window, no new icon.
                 "dictating": self.dictee_session is not None,
@@ -702,7 +775,12 @@ class State:
         out = []
         for d in sorted(self.cfg.sessions.iterdir()):
             if (d / "session.json").is_file():
-                raw = json.loads((d / "session.json").read_text())
+                # One unreadable session (cut mid-write) must not hide the others.
+                try:
+                    raw = json.loads((d / "session.json").read_text())
+                    raw["id"]
+                except (OSError, ValueError, KeyError):
+                    continue
                 out.append({"id": raw["id"], "title": raw.get("title", ""),
                             "segments": len(raw.get("segments", [])),
                             "chapters": len(raw.get("chapters", []))})
@@ -753,7 +831,7 @@ class State:
         # encore de tranches : « la dernière transcrite » serait alors la
         # PRÉCÉDENTE, et on résumerait la mauvaise réunion sans le dire.
         with self.lock:
-            occupe = self.busy or not self.jobs.empty()
+            occupe = self.travail or not self.jobs.empty()
         if occupe:
             return {"ok": False, "error": "un traitement est en cours -- résumer après"}
         if sid:
@@ -780,9 +858,29 @@ class State:
             return None
         for d in sorted(self.cfg.sessions.iterdir(), reverse=True):
             f = d / "session.json"
-            if f.is_file() and json.loads(f.read_text()).get("segments"):
-                return d
+            try:
+                if f.is_file() and json.loads(f.read_text()).get("segments"):
+                    return d
+            except (OSError, ValueError, AttributeError):
+                continue
         return None
+
+
+def _lis(chemin: pathlib.Path) -> dict:
+    try:
+        return json.loads(chemin.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _ecris(chemin: pathlib.Path, donnees: dict) -> None:
+    """⚠️ ATOMIC. A choice file cut mid-write (a crash, a full disk) reads back
+    as {} -- every remembered choice gone, without a word. Written aside,
+    then renamed over: the old file or the new one, never half of one."""
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    tmp = chemin.with_suffix(".tmp")
+    tmp.write_text(json.dumps(donnees, indent=2, ensure_ascii=False))
+    tmp.replace(chemin)
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -797,7 +895,9 @@ class Handler(socketserver.StreamRequestHandler):
                 continue
             try:
                 self._send(self._dispatch(msg))
-            except Exception as exc:                     # noqa: BLE001
+            # SystemExit too (Config.engine()): uncaught, it ended this
+            # connection with no answer at all.
+            except (Exception, SystemExit) as exc:       # noqa: BLE001
                 self._send({"ok": False, "error": str(exc)})
 
     def _send(self, obj) -> None:
@@ -914,6 +1014,7 @@ def main() -> int:
         except KeyboardInterrupt:
             pass
         finally:
+            Handler.state.arrete_en_cours()
             Handler.state.traducteur.stop()
             serveur.GESTION.arrete_tout("daemon stopping")
     path.unlink(missing_ok=True)

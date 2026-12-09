@@ -123,10 +123,20 @@ class Serveur:
         """The directory OVMS serves for this engine, (re)built if needed."""
         src = pathlib.Path(eng.modele).expanduser()
         dest = self.dossier / "modeles" / eng.model
-        fichiers = dict(eng.fichiers or {})
+        remplaces = {nom: fichier_source(v) for nom, v in sorted((eng.fichiers or {}).items())}
+        for nom, f in remplaces.items():
+            if not f.is_file():
+                raise RuntimeError("%s: %s replaces %s but does not exist" % (eng.name, f, nom))
+        # ⚠️ WHAT IS HASHED IS WHAT CHANGES. The OVMS path is the same string
+        # (/run/current-system/sw/bin/ovms) across a nixos-rebuild that
+        # changes OVMS, and a replaced file was hashed by its NAME in the
+        # config (« geshtu:gemma4.jinja »): a new version of either kept the
+        # old graph or the old template copy. Resolved paths and contents.
         empreinte = hashlib.sha256(json.dumps(
-            [str(src), eng.tache, eng.device, eng.options, sorted(fichiers.items()),
-             self.ovms]).encode()).hexdigest()
+            [os.path.realpath(src), eng.tache, eng.device, eng.options,
+             [(nom, hashlib.sha256(f.read_bytes()).hexdigest())
+              for nom, f in remplaces.items()],
+             os.path.realpath(self.ovms)]).encode()).hexdigest()
         marque = dest / ".geshtu"
         try:
             if marque.read_text() == empreinte:
@@ -135,10 +145,6 @@ class Serveur:
             pass
         if not any(src.glob("openvino_*.xml")):
             raise RuntimeError("%s: no OpenVINO model (openvino_*.xml) in %s" % (eng.name, src))
-        remplaces = {nom: fichier_source(v) for nom, v in fichiers.items()}
-        for nom, f in remplaces.items():
-            if not f.is_file():
-                raise RuntimeError("%s: %s replaces %s but does not exist" % (eng.name, f, nom))
         if dest.exists():
             shutil.rmtree(dest)         # links and our own files only: the source stays
         dest.mkdir(parents=True)
@@ -204,10 +210,14 @@ class Serveur:
             (self.dossier / "cache").mkdir(exist_ok=True)
             args += ["--cache_dir", str(self.dossier / "cache")]
         args += shlex.split(self.options)
-        journal = open(self.dossier / "ovms.log", "w")
-        self.proc = subprocess.Popen(args, cwd=self.dossier, stdout=journal,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-        journal.close()
+        # The previous run's log is kept one generation: when a server dies,
+        # its restart must not erase why.
+        log = self.dossier / "ovms.log"
+        if log.exists():
+            log.replace(self.dossier / "ovms.log.1")
+        with open(log, "w") as journal:
+            self.proc = subprocess.Popen(args, cwd=self.dossier, stdout=journal,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
         self.report("server %s: started (pid %d, :%d)" % (self.nom, self.proc.pid, self.port))
 
     def arrete(self, pourquoi: str = "") -> bool:
@@ -312,7 +322,19 @@ class Serveurs:
         geres = [e for e in cfg.engines.values() if e.serveur]
         geres += [t for t in (cfg.traducteur(n) for n in
                               cfg.raw.get("traduction", {}).get("moteurs", {})) if t and t.serveur]
+        # ⚠️ ONE NAME, ONE BUILD. Two engines serving the same `model` on one
+        # server with different settings share one directory: each request
+        # rebuilt it for itself, rmtree included, under a live OVMS.
+        vus: dict = {}
         for eng in geres:
+            cle = (eng.serveur, eng.model)
+            reglage = (os.path.realpath(pathlib.Path(eng.modele).expanduser()), eng.tache,
+                       eng.device, eng.options, sorted((eng.fichiers or {}).items()))
+            if cle in vus and vus[cle][1] != reglage:
+                raise SystemExit("[engines] %s and %s both serve %r on [serveurs.%s] with "
+                                 "different settings -- give one of them another `model`"
+                                 % (vus[cle][0], eng.name, eng.model, eng.serveur))
+            vus.setdefault(cle, (eng.name, reglage))
             if eng.serveur in self.tous:
                 self.tous[eng.serveur].moteurs.append(eng)
         threading.Thread(target=self._veille, daemon=True).start()
@@ -340,6 +362,13 @@ class Serveurs:
         return out
 
     def arrete_tout(self, pourquoi: str = "") -> list[str]:
+        # ⚠️ ALL SIGNALLED FIRST, THEN EACH WAITED FOR. One by one, each could
+        # take its 15 s grace (+30 s after SIGKILL): two servers came close to
+        # systemd's 90 s TimeoutStopSec, after which everything is SIGKILLed.
+        for s in self.tous.values():
+            with s.lock:
+                if s.vivant():
+                    s.proc.terminate()
         return [nom for nom, s in self.tous.items() if s.arrete(pourquoi)]
 
 
