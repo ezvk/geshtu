@@ -23,6 +23,7 @@ import json
 import pathlib
 import re
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -127,15 +128,20 @@ def dans_video(video: pathlib.Path, dossier: pathlib.Path, reglages: Reglages,
     cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-an", "-vf",
            "fps=1,scale=%d:%d,format=gray" % (w, h), "-f", "rawvideo", "-"]
     det, instants, t, n = Detecteur(reglages), [], 0, w * h
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-        while len(img := proc.stdout.read(n)) == n:
-            if det.voit(img, w, h):
-                instants.append(t)
-            t += 1
-        proc.stdout.read()
-        err = proc.stderr.read()
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err)
+    # ⚠️ STDERR GOES TO A FILE, NOT A PIPE: a damaged file makes ffmpeg write
+    # a line per bad frame, and a pipe nobody reads fills at 64 KB and
+    # freezes ffmpeg -- and this loop waiting on its stdout -- for good.
+    with tempfile.TemporaryFile() as journal:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=journal) as proc:
+            while len(img := proc.stdout.read(n)) == n:
+                if det.voit(img, w, h):
+                    instants.append(t)
+                t += 1
+            proc.stdout.read()
+        if proc.returncode != 0:
+            journal.seek(0)
+            raise subprocess.CalledProcessError(proc.returncode, cmd,
+                                                stderr=journal.read())
     dossier.mkdir(parents=True, exist_ok=True)
     out = []
     for k, t in enumerate(instants):
