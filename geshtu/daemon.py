@@ -119,7 +119,12 @@ class State:
             return {"ok": False, "error": "no engine named %r" % engine}
         configured = self.cfg.engines[engine].endpoint
         url = engines.endpoint_for(saisie, configured)
-        trial = dataclasses.replace(self.active().engines[engine], endpoint=url, serveur="")
+        # ⚠️ BACK TO THE CONFIG = BACK TO THE CONFIGURED ENGINE, managed one
+        # included. Probed as a plain HTTP endpoint, a managed engine's OVMS --
+        # stopped until a request needs it, its normal state -- answered
+        # « unreachable » and the way back was refused.
+        trial = (self.cfg.engines[engine] if url == configured else
+                 dataclasses.replace(self.active().engines[engine], endpoint=url, serveur=""))
         # ⚠️ PROBED BEFORE IT IS KEPT. A typo would otherwise sit there until
         # the next meeting's summary fails, an hour later, with the room gone.
         try:
@@ -133,7 +138,8 @@ class State:
         # than let every request 404.
         if "/v3/" in url and dispo and all(m["state"] == "listed" for m in dispo):
             return {"ok": False, "error": "%s is not OVMS and has no /v3 routes -- "
-                    "type its address with /v1, e.g. %s/v1" % (saisie.strip(), saisie.strip())}
+                    "type its address with /v1, e.g. %s/v1"
+                    % (saisie.strip(), saisie.strip().rstrip("/"))}
         note = ""
         with self.lock:                     # see _retiens()
             if url == configured:
