@@ -352,7 +352,15 @@ class Lecteur:
             threading.Thread(target=produit, daemon=True).start()
             fmt0, donnees, i, complet = None, [], 0, True
             while True:
-                item = file.get()
+                # ⚠️ NOR THE READER ON AN EMPTY ONE. Stopped while Kokoro works,
+                # the producer leaves without a last item; a plain get() then
+                # waited for good, and the finally below never ran.
+                try:
+                    item = file.get(timeout=0.2)
+                except queue.Empty:
+                    if arret.is_set():
+                        break
+                    continue
                 if item is None:
                     break
                 paquet, exc = item
@@ -384,11 +392,15 @@ class Lecteur:
         except Exception as exc:                             # noqa: BLE001
             self.state.report("read aloud failed: %s" % exc)
         finally:
-            for vieux in _dossier_passages().glob("lecture-%d-*.wav" % jeton):
-                vieux.unlink(missing_ok=True)
             with self.lock:
                 if self.jeton == jeton:
                     self.etat, self.proc, self.brut = "idle", None, None
+            # After the state: a cleanup that fails must not leave it « playing ».
+            try:
+                for vieux in _dossier_passages().glob("lecture-%d-*.wav" % jeton):
+                    vieux.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _joue(self, f: pathlib.Path, jeton: int, arret: threading.Event) -> bool:
         """Play one file to the end. False when this reading was stopped."""

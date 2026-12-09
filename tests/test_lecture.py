@@ -66,3 +66,35 @@ def test_stopped_reading_leaves_no_thread_and_no_file(tmp_path, monkeypatch):
     assert threading.active_count() == avant        # the producer did not stay blocked
     assert joues and joues[0].parent != racine      # played from RAM, not the session folder
     assert not list(racine.glob("lecture-*")) and not list((tmp_path / "run").rglob("lecture-*"))
+
+
+def test_stop_during_the_synthesis_ends_the_reading(tmp_path, monkeypatch):
+    """Stopped while Kokoro works on the first passage: the reader, waiting
+    for that passage, must end too -- not wait on the queue for ever."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    (tmp_path / "run").mkdir()
+    fmt = b"\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00"
+    en_synthese, relache = threading.Event(), threading.Event()
+
+    def speak(*a):
+        en_synthese.set()
+        relache.wait(5)
+        return lecture._wav(fmt, b"\0\0" * 100)
+    monkeypatch.setattr(lecture.engines, "speak", speak)
+    monkeypatch.setattr(lecture.commandes, "dire", lambda *a: None)
+    st = types.SimpleNamespace(
+        cfg=types.SimpleNamespace(raw={}, engine=lambda n: types.SimpleNamespace(endpoint="e", model="m")),
+        report=lambda *a: None, language=lambda: "fr")
+    lecteur = lecture.Lecteur(st)
+    monkeypatch.setattr(lecture.Lecteur, "_joue", lambda self, f, jeton, arret: True)
+    avant = threading.active_count()
+    assert lecteur.bascule("Un texte à lire, assez long pour un passage.")["ok"]
+    assert en_synthese.wait(5)
+    lecteur.stop()                                  # during the synthesis
+    relache.set()
+    fin = time.time() + 3
+    while threading.active_count() > avant and time.time() < fin:
+        time.sleep(0.05)
+    assert threading.active_count() == avant        # reader and producer both ended
+    assert lecteur.status()["etat"] == "idle"
+    assert not list((tmp_path / "run").rglob("lecture-*"))
