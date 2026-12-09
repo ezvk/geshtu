@@ -71,8 +71,9 @@ class Window(Gtk.ApplicationWindow):
         head.append(self.state)
         refresh = Gtk.Button(icon_name="view-refresh-symbolic")
         refresh.set_tooltip_text("Re-read what is playing")
-        refresh.connect("clicked", lambda *_: self.reload())
+        refresh.connect("clicked", lambda *_: self.reload(manuel=True))
         head.append(refresh)
+        self.bouton_sources = refresh
         # ⚠️ AN EXPLICIT WAY OUT. mango draws no title bar, so the window had no
         # close button, and geshtu is a single-instance Gtk.Application: what
         # looked like closing it left it running, and "reopening" only raised
@@ -326,15 +327,16 @@ class Window(Gtk.ApplicationWindow):
             return False
         GLib.idle_add(place)
 
-    def reload(self) -> None:
+    def reload(self, manuel: bool = False) -> None:
         """Re-read what can be recorded, off the GTK thread: `targets` asks
-        PipeWire (0.3 to 0.6 s on utu, 2026-12-09)."""
+        PipeWire (0.3 to 0.6 s on utu, 2026-12-09). `manuel` = ⟳ was
+        clicked, and a failure is then said."""
         if self.lecture_sources:
             return
         self.lecture_sources = True
 
         def work():
-            GLib.idle_add(self.menu, call({"cmd": "targets"}, timeout=10))
+            GLib.idle_add(self.menu, call({"cmd": "targets"}, timeout=10), manuel)
         threading.Thread(target=work, daemon=True).start()
 
     def auto_reload(self) -> bool:
@@ -346,8 +348,12 @@ class Window(Gtk.ApplicationWindow):
             self.reload()
         return True
 
-    def menu(self, r) -> bool:
+    def menu(self, r, manuel: bool = False) -> bool:
         self.lecture_sources = False
+        if manuel and r.get("ok") is False:
+            # The automatic re-read stays quiet (tick() already says the
+            # daemon is unreachable); a click gets its answer.
+            self.log("sources : %s" % r.get("error", "lecture impossible"))
         self._menu(r)
         return False
 
