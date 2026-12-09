@@ -85,27 +85,36 @@ def devine_langue(texte: str, defaut: str = "fr") -> str:
 
 def dernier_resume(sessions: pathlib.Path) -> dict | None:
     """The session whose summary was produced LAST -- by the file's mtime, not
-    by the session id: a reprocessed old session carries the newest summary."""
-    best = None
+    by the session id: a reprocessed old session carries the newest summary.
+
+    ⚠️ NEWEST FIRST, AND ONLY UNTIL ONE HAS A SUMMARY. Every key press parsed
+    every session.json, whole transcripts included, under the reader's lock
+    -- and one file being rewritten at that moment made the reading fail.
+    Same choice as before (the newest with a summary; on equal times the one
+    met first), reading usually one file; an unreadable one is skipped."""
     if not sessions.is_dir():
         return None
+    cands = []
     for d in sessions.iterdir():
         f = d / "session.json"
-        if not f.is_file():
+        try:
+            if f.is_file():
+                cands.append((f.stat().st_mtime, d, f))
+        except OSError:
             continue
-        raw = json.loads(f.read_text())
+    # sort() is stable with reverse=True: equal times keep the iteration order
+    for _, d, f in sorted(cands, key=lambda c: c[0], reverse=True):
+        try:
+            raw = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
         chapitres = [c for c in raw.get("chapters", []) if c.get("title")]
         if not (raw.get("summary") or chapitres):
             continue
-        m = f.stat().st_mtime
-        if best is None or m > best[0]:
-            best = (m, d, raw, chapitres)
-    if best is None:
-        return None
-    _, d, raw, chapitres = best
-    return {"root": d, "id": raw["id"], "title": raw.get("title", ""),
-            "language": raw.get("language", "fr"), "cache": True,
-            "texte": texte_parle(raw.get("title", ""), raw.get("summary", ""), chapitres)}
+        return {"root": d, "id": raw["id"], "title": raw.get("title", ""),
+                "language": raw.get("language", "fr"), "cache": True,
+                "texte": texte_parle(raw.get("title", ""), raw.get("summary", ""), chapitres)}
+    return None
 
 
 def texte_parle(titre: str, resume: str, chapitres: list[dict]) -> str:
@@ -171,6 +180,12 @@ def selection_courante() -> tuple[str, str]:
         except UnicodeDecodeError:
             continue
     return "", ""
+
+
+def _dossier_passages() -> pathlib.Path:
+    base = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "geshtu-lecture"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
 
 
 def cible_texte(texte: str, defaut: str) -> dict:
@@ -298,21 +313,41 @@ class Lecteur:
                 self._joue(cache, jeton, arret)
                 return
             parts = morceaux(cible["texte"])
+            # ⚠️ THE PASSAGES ARE PLAYED FROM RAM AND GO WITH THE READING. They
+            # were written into the session folder, which keeps only what the
+            # mp3 sink names -- two WAV left beside every summary read aloud.
+            # Named by reading: an orphaned one finishing its passage must not
+            # overwrite the file the next reading is playing.
+            passages = _dossier_passages()
             self.state.report("reading aloud %s: %d passages (%s, %s)"
                               % (cible["id"], len(parts), voix, lang))
             eng = self.state.cfg.engine("tts")
             file: queue.Queue = queue.Queue(maxsize=2)
 
+            # ⚠️ NEVER BLOCKED FOR GOOD ON A FULL QUEUE. Once a reading is
+            # stopped nobody takes from it any more: a plain put() kept this
+            # thread, and the passages it held, for the life of the daemon.
+            def pose(item) -> bool:
+                while not arret.is_set():
+                    try:
+                        file.put(item, timeout=0.2)
+                        return True
+                    except queue.Full:
+                        continue
+                return False
+
             def produit() -> None:
                 for p in parts:
                     if arret.is_set():
-                        break
+                        return
                     try:
-                        file.put((_riff(engines.speak(eng, p, voix, lang)), None))
+                        paquet = (_riff(engines.speak(eng, p, voix, lang)), None)
                     except Exception as exc:                 # noqa: BLE001
-                        file.put((None, exc))
-                        break
-                file.put(None)
+                        pose((None, exc))
+                        return
+                    if not pose(paquet):
+                        return
+                pose(None)
 
             threading.Thread(target=produit, daemon=True).start()
             fmt0, donnees, i, complet = None, [], 0, True
@@ -333,7 +368,7 @@ class Lecteur:
                     complet = False                          # joinable only if alike
                 if arret.is_set():
                     break
-                f = cible["root"] / ("lecture-%d.wav" % (i % 2))
+                f = passages / ("lecture-%d-%d.wav" % (jeton, i % 2))
                 i += 1
                 f.write_bytes(_wav(fmt, data))
                 donnees.append(data)
@@ -349,6 +384,8 @@ class Lecteur:
         except Exception as exc:                             # noqa: BLE001
             self.state.report("read aloud failed: %s" % exc)
         finally:
+            for vieux in _dossier_passages().glob("lecture-%d-*.wav" % jeton):
+                vieux.unlink(missing_ok=True)
             with self.lock:
                 if self.jeton == jeton:
                     self.etat, self.proc, self.brut = "idle", None, None
