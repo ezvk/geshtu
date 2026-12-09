@@ -252,8 +252,15 @@ def chat(engine, prompt: str, system: str = "", max_tokens: int = 1100,
     # this raises by default, and the caller decides whether a cut answer is
     # better than none. It is NOT the caller's job to guess: the flag makes
     # the choice visible at the call site.
-    # `or ""`: a server may send "content": null (a refusal, a tool call).
-    texte = ((choice.get("message") or {}).get("content") or "").strip()
+    # ⚠️ "content": null IS NOT AN EMPTY ANSWER: a refusal, a tool call -- no
+    # text was produced at all. An error, so the summary says « chapter N
+    # failed » instead of writing an empty chapter. (An empty string stays
+    # an empty answer: translation reads it as « nothing to say ».)
+    contenu = (choice.get("message") or {}).get("content")
+    if contenu is None:
+        raise RuntimeError("no text in the answer (finish_reason=%s)"
+                           % choice.get("finish_reason"))
+    texte = contenu.strip()
     if choice.get("finish_reason") == "length" and not allow_truncated:
         raise RuntimeError("answer truncated (max_tokens=%d)" % max_tokens)
     return texte

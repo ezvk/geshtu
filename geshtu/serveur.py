@@ -123,6 +123,13 @@ class Serveur:
         """The directory OVMS serves for this engine, (re)built if needed."""
         src = pathlib.Path(eng.modele).expanduser()
         dest = self.dossier / "modeles" / eng.model
+        # ⚠️ NEVER REBUILT UNDER THE PROCESS SERVING IT. The fingerprint below
+        # follows the OVMS binary and the templates' contents, both of which
+        # can change while a server runs (a nixos-rebuild, a template edited
+        # in place): rebuilding then meant rmtree under a live OVMS. What the
+        # running process serves stays as is; the next start rebuilds it.
+        if self.vivant() and eng.model in self.servis and (dest / ".geshtu").is_file():
+            return dest
         remplaces = {nom: fichier_source(v) for nom, v in sorted((eng.fichiers or {}).items())}
         for nom, f in remplaces.items():
             if not f.is_file():
@@ -220,9 +227,15 @@ class Serveur:
                                          stderr=subprocess.STDOUT, start_new_session=True)
         self.report("server %s: started (pid %d, :%d)" % (self.nom, self.proc.pid, self.port))
 
-    def arrete(self, pourquoi: str = "") -> bool:
+    def arrete(self, pourquoi: str = "", signale: bool = False) -> bool:
+        """`signale`: SIGTERM was already sent (Serveurs.arrete_tout), so a
+        process found dead here was stopped by it, not already gone."""
         with self.lock:
             if not self.vivant():
+                if signale and self.proc is not None:
+                    self.report("server %s: stopped%s"
+                                % (self.nom, " (%s)" % pourquoi if pourquoi else ""))
+                    return True
                 return False
             # ⚠️ OVMS TAKES MORE THAN 10 s TO HONOUR SIGTERM (measured on utu,
             # 2026-11-28, both versions), and one stuck loading a model on the GPU
@@ -365,11 +378,15 @@ class Serveurs:
         # ⚠️ ALL SIGNALLED FIRST, THEN EACH WAITED FOR. One by one, each could
         # take its 15 s grace (+30 s after SIGKILL): two servers came close to
         # systemd's 90 s TimeoutStopSec, after which everything is SIGKILLed.
-        for s in self.tous.values():
+        # ⚠️ A FAST ONE DIES WHILE A SLOW ONE IS WAITED FOR: remembered as
+        # signalled, it is still reported stopped (pause-ia reads this list).
+        signales = set()
+        for nom, s in self.tous.items():
             with s.lock:
                 if s.vivant():
                     s.proc.terminate()
-        return [nom for nom, s in self.tous.items() if s.arrete(pourquoi)]
+                    signales.add(nom)
+        return [nom for nom, s in self.tous.items() if s.arrete(pourquoi, nom in signales)]
 
 
 # The daemon's servers. engines.* calls `utilise(engine)` around each request:

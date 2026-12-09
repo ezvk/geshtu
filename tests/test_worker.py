@@ -15,6 +15,7 @@ def etat(monkeypatch, faits):
     st.jobs = queue.Queue()
     st.busy = ""
     st.travail = ""
+    st.incomplets = set()
     st.journal = []
     st.report = st.journal.append
     st._verifier_modeles = lambda: None

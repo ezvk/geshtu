@@ -67,6 +67,10 @@ class State:
         # abandon frees the window: the run goes on until its next progress
         # line. `noms` and `resumer` ask this one -- the window asks `busy`.
         self.travail = ""
+        # Sessions whose last run did not finish (abandoned, or a stage
+        # failed): their segments may be PARTIAL -- asr.py appends slice by
+        # slice and both paths save what is there. See noms().
+        self.incomplets: set[str] = set()
         # Raised by `abandon` (pipeline.Abandon): the run in progress stops at
         # its next progress line. Cleared when the next run starts.
         self.annule = threading.Event()
@@ -111,7 +115,12 @@ class State:
             return {"ok": False, "error": "no engine named %r" % engine}
         configured = self.cfg.engines[engine].endpoint
         url = engines.endpoint_for(saisie, configured)
-        trial = dataclasses.replace(self.active().engines[engine], endpoint=url, serveur="")
+        # ⚠️ BACK TO THE CONFIG = BACK TO THE CONFIGURED ENGINE, managed one
+        # included. Probed as a plain HTTP endpoint, a managed engine's OVMS --
+        # stopped until a request needs it, its normal state -- answered
+        # « unreachable » and the way back was refused.
+        trial = (self.cfg.engines[engine] if url == configured else
+                 dataclasses.replace(self.active().engines[engine], endpoint=url, serveur=""))
         # ⚠️ PROBED BEFORE IT IS KEPT. A typo would otherwise sit there until
         # the next meeting's summary fails, an hour later, with the room gone.
         try:
@@ -125,22 +134,25 @@ class State:
         # than let every request 404.
         if "/v3/" in url and dispo and all(m["state"] == "listed" for m in dispo):
             return {"ok": False, "error": "%s is not OVMS and has no /v3 routes -- "
-                    "type its address with /v1, e.g. %s/v1" % (saisie.strip(), saisie.strip())}
+                    "type its address with /v1, e.g. %s/v1"
+                    % (saisie.strip(), saisie.strip().rstrip("/"))}
         note = ""
         with self.lock:                     # see _retiens()
-            if url == configured:
-                self.endpoints.pop(engine, None)
-            else:
-                self.endpoints[engine] = url
+            adresses = {k: v for k, v in self.endpoints.items() if k != engine}
+            if url != configured:
+                adresses[engine] = url
             # The model chosen for the old server rarely exists on the new one
             # (« general » is a LiteLLM role, Jan names its GGUF). Take the first
             # it serves rather than keep a name that will 404.
-            current = self.active().engines[engine].model
+            modeles = dict(self.models)
+            current = self.cfg.with_models(modeles, adresses).engines[engine].model
             if offered and current not in offered:
-                self.models[engine] = offered[0]
-                _ecris(self._models_path(), self.models)
+                modeles[engine] = offered[0]
+                _ecris(self._models_path(), modeles)
+                self.models = modeles
                 note = " (model -> %s)" % offered[0]
-            _ecris(self._endpoints_path(), self.endpoints)
+            _ecris(self._endpoints_path(), adresses)
+            self.endpoints = adresses
         self.report("engine %s at %s%s" % (engine, url, note))
         return {"ok": True, "engine": engine, "endpoint": url,
                 "model": self.active().engines[engine].model}
@@ -165,9 +177,12 @@ class State:
         """⚠️ UNDER THE LOCK: the worker (_verifier_modeles) and the socket
         threads change these maps at the same time; two writers interleaving
         could write back a choice the other had just replaced."""
+        # ⚠️ WRITTEN FIRST, KEPT AFTER: a write that fails (full disk) must
+        # not leave the daemon applying a choice the file does not hold.
         with self.lock:
-            self.prefs[cle] = valeur
-            _ecris(self._prefs_path(), self.prefs)
+            prefs = dict(self.prefs, **{cle: valeur})
+            _ecris(self._prefs_path(), prefs)
+            self.prefs = prefs
 
     def language(self) -> str:
         return (self.prefs.get("language")
@@ -246,7 +261,10 @@ class State:
 
     def active(self) -> config.Config:
         """The config as it stands, with any chosen models applied."""
-        return self.cfg.with_models(self.models, self.endpoints)
+        # Both maps read together: never a new address with the old model.
+        with self.lock:
+            models, endpoints = self.models, self.endpoints
+        return self.cfg.with_models(models, endpoints)
 
     def set_model(self, engine: str, model: str) -> dict:
         if engine not in self.cfg.engines:
@@ -260,8 +278,9 @@ class State:
                     "error": "%r does not serve %r (it has: %s)"
                              % (engine, model, ", ".join(offered) or "nothing")}
         with self.lock:                     # see _retiens()
-            self.models[engine] = model
-            _ecris(self._models_path(), self.models)
+            modeles = dict(self.models, **{engine: model})
+            _ecris(self._models_path(), modeles)
+            self.models = modeles
         self.report("engine %s -> %s" % (engine, model))
         return {"ok": True, "engine": engine, "model": model}
 
@@ -293,8 +312,9 @@ class State:
                 with self.lock:
                     if self.models.get(name) != chosen:
                         continue
-                    del self.models[name]
-                    _ecris(self._models_path(), self.models)
+                    modeles = {k: v for k, v in self.models.items() if k != name}
+                    _ecris(self._models_path(), modeles)
+                    self.models = modeles
                 self.report("engine %s: %r is no longer served -> back to %r"
                             % (name, chosen, self.cfg.engines[name].model))
 
@@ -329,10 +349,11 @@ class State:
                 # while the window said idle.
                 self.annule.clear()
                 self.busy = self.travail = session.id
+            fini = False
             try:
                 self._verifier_modeles()
-                pipeline.process(session, self.active(), self.report, etapes,
-                                 annule=self.annule)
+                fini = pipeline.process(session, self.active(), self.report, etapes,
+                                        annule=self.annule)
             # ⚠️ BaseException: Config.engine() raises SystemExit for an
             # undeclared engine, which went through `except Exception`, killed
             # this thread and left a daemon that answered every command and
@@ -342,6 +363,7 @@ class State:
             finally:
                 with self.lock:
                     self.busy = self.travail = ""
+                    (self.incomplets.discard if fini else self.incomplets.add)(session.id)
 
     # -- commands -------------------------------------------------------
     def source(self):
@@ -674,7 +696,12 @@ class State:
         with self.lock:
             en_cours = self.session is not None
             session = self.session or self.derniere
-            occupe = session is not None and self.travail == session.id
+            # ⚠️ ANY QUEUED JOB TOO, as for resumer: a `reprocess` loads a NEW
+            # object from disk, and the sinks queued here with the old one
+            # would then rewrite the note over the reprocessed one.
+            occupe = session is not None and (self.travail == session.id
+                                              or not self.jobs.empty())
+            incomplet = session is not None and session.id in self.incomplets
         if en_cours:
             self.direct.nommer(propres)
             return {"ok": True, "session": session.id, "noms": propres, "direct": True}
@@ -684,6 +711,13 @@ class State:
             return {"ok": False, "error": "the note is still being written -- name it when it is done"}
         session.noms = propres
         session.save()
+        if incomplet:
+            # ⚠️ NO SINKS ON A PARTIAL TRANSCRIPT: `mp3` would delete the WAVs
+            # that the abandon (or the failure) promised to keep. The names
+            # are saved; reprocess writes the note with them.
+            self.report("names kept for %s; its last run did not finish -- "
+                        "`geshtu reprocess %s` writes the note" % (session.id, session.id))
+            return {"ok": True, "session": session.id, "noms": propres, "queued": False}
         if session.segments:
             # ⚠️ THROUGH THE QUEUE, never from this socket thread: the worker
             # may still hold this very session (an abandoned run not yet
@@ -721,10 +755,12 @@ class State:
                             % (session.id, session.id))
             except Exception:                            # noqa: BLE001
                 pass
-        for arret in (self.direct.stop, capture.stop if capture else None):
+        # The reading aloud too: its pw-play would outlive us otherwise.
+        for nom in ("direct", "lecteur", "capture"):
             try:
-                if arret:
-                    arret()
+                objet = capture if nom == "capture" else getattr(self, nom)
+                if objet is not None:
+                    objet.stop()
             except Exception:                            # noqa: BLE001
                 pass
 
@@ -775,7 +811,7 @@ class State:
                 try:
                     raw = json.loads((d / "session.json").read_text())
                     raw["id"]
-                except (OSError, ValueError, KeyError):
+                except (OSError, ValueError, KeyError, TypeError):
                     continue
                 out.append({"id": raw["id"], "title": raw.get("title", ""),
                             "segments": len(raw.get("segments", [])),
@@ -875,8 +911,12 @@ def _ecris(chemin: pathlib.Path, donnees: dict) -> None:
     then renamed over: the old file or the new one, never half of one."""
     chemin.parent.mkdir(parents=True, exist_ok=True)
     tmp = chemin.with_suffix(".tmp")
-    tmp.write_text(json.dumps(donnees, indent=2, ensure_ascii=False))
-    tmp.replace(chemin)
+    try:
+        tmp.write_text(json.dumps(donnees, indent=2, ensure_ascii=False))
+        tmp.replace(chemin)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Handler(socketserver.StreamRequestHandler):

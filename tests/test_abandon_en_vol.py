@@ -37,6 +37,7 @@ def etat(tmp_path):
     st.cfg = types.SimpleNamespace(sessions=tmp_path)
     st.report = lambda line: None
     st.busy = st.travail = "2026-12-08_10-00"
+    st.incomplets = set()
     return st
 
 
@@ -53,10 +54,9 @@ def test_after_abandon_resumer_waits_for_the_worker(tmp_path):
     assert st.jobs.empty()
 
 
-def test_names_after_abandon_are_queued_not_delivered_here(tmp_path, monkeypatch):
+def test_names_after_a_finished_run_are_queued_not_delivered_here(tmp_path, monkeypatch):
     st = etat(tmp_path)
-    st.abandon()
-    st.travail = ""                          # the worker has let go of it
+    st.busy = st.travail = ""                # the run finished
     seance = types.SimpleNamespace(id="2026-12-08_10-00", segments=[1], noms={},
                                    save=lambda: None)
     st.derniere = seance
@@ -65,3 +65,61 @@ def test_names_after_abandon_are_queued_not_delivered_here(tmp_path, monkeypatch
     r = st.noms({"Speaker 1": "Régis"})
     assert r["ok"] is True
     assert st.jobs.get_nowait() == (seance, [])
+
+
+def seance_de(st):
+    seance = types.SimpleNamespace(id="2026-12-08_10-00", segments=[1], noms={},
+                                   save=lambda: None)
+    st.derniere = seance
+    return seance
+
+
+def test_names_refused_while_the_abandoned_run_is_still_in_flight(tmp_path):
+    st = etat(tmp_path)
+    seance_de(st)
+    st.abandon()                             # busy "" but travail still set
+    assert st.noms({"Speaker 1": "Régis"})["ok"] is False
+    assert st.jobs.empty()
+
+
+def test_names_refused_behind_a_queued_reprocess(tmp_path):
+    st = etat(tmp_path)
+    st.busy, st.travail = "autre", "autre"   # the worker is on another job
+    seance_de(st)
+    st.jobs.put(("reprocess of the same session, a NEW object", None))
+    assert st.noms({"Speaker 1": "Régis"})["ok"] is False
+    assert st.jobs.qsize() == 1
+
+
+def test_names_on_a_partial_transcript_run_no_sink(tmp_path):
+    st = etat(tmp_path)
+    st.busy = st.travail = ""
+    seance = seance_de(st)
+    st.incomplets.add(seance.id)             # abandoned: segments are partial
+    r = st.noms({"Speaker 1": "Régis"})
+    assert r["ok"] is True and r["queued"] is False
+    assert st.jobs.empty() and seance.noms == {"Speaker 1": "Régis"}
+
+
+def test_the_worker_marks_unfinished_runs(monkeypatch):
+    st = etat(None)
+    st.busy = st.travail = ""
+    st.report = lambda line: None
+    st._verifier_modeles = lambda: None
+    st.active = lambda: None
+    resultats = iter([False, True])
+    monkeypatch.setattr(pipeline, "process", lambda *a, **k: next(resultats))
+    threading.Thread(target=st._worker, daemon=True).start()
+    s = types.SimpleNamespace(id="x")
+    st.jobs.put((s, None))
+    for _ in range(200):
+        if "x" in st.incomplets:
+            break
+        threading.Event().wait(0.01)
+    assert "x" in st.incomplets
+    st.jobs.put((s, None))
+    for _ in range(200):
+        if "x" not in st.incomplets:
+            break
+        threading.Event().wait(0.01)
+    assert "x" not in st.incomplets

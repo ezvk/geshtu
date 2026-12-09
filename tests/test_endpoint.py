@@ -70,3 +70,16 @@ def test_v1_server_is_kept_with_its_model(tmp_path, monkeypatch):
                  "endpoint": "http://localhost:1337/v1/chat/completions", "model": "jan-gguf"}
     assert st.active().engines["llm"].model == "jan-gguf"
 
+
+
+def test_back_to_a_sleeping_managed_engine(tmp_path, monkeypatch):
+    def available(e):
+        if not e.serveur:                       # probed over HTTP: OVMS is stopped
+            raise RuntimeError("http://127.0.0.1:18194 unreachable")
+        return [{"name": e.model, "state": "on demand (geshtu, %s)" % e.serveur}]
+    monkeypatch.setattr(engines, "available", available)
+    st = etat(tmp_path)
+    st.endpoints["llm"] = "http://localhost:1337/v1/chat/completions"
+    r = st.set_endpoint("llm", "")
+    assert r["ok"] is True and r["endpoint"] == OVMS_LLM
+    assert st.endpoints == {} and st.active().engines["llm"].serveur == "stable"

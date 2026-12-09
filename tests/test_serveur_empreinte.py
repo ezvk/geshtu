@@ -78,3 +78,20 @@ modele = "/m/gemma4"
 model = "gemma4"
 """ % {"t": tmp_path})
     assert serveur.Serveurs(config.load(toml), report=lambda _l: None).tous["stable"]
+
+
+def test_never_rebuilt_under_a_live_server(monde, tmp_path):
+    cfg, _ = monde
+    gabarit = tmp_path / "gabarit.jinja"
+    gabarit.write_text("version 1")
+    eng = dataclasses.replace(cfg.engine("llm"), fichiers={"chat_template.jinja": str(gabarit)})
+    s = serveur.GESTION.tous["essai"]
+    s.moteurs = [eng]
+    s.assure(eng)                                  # the fake OVMS now serves it
+    copie = s.dossier / "modeles" / eng.model / "chat_template.jinja"
+    gabarit.write_text("version 2")                # edited while it runs
+    s.assure(eng)
+    assert copie.read_text() == "version 1"        # untouched under the live process
+    s.arrete("test")
+    s.assure(eng)                                  # the next start rebuilds it
+    assert copie.read_text() == "version 2"
