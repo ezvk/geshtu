@@ -265,7 +265,10 @@ class State:
 
     def active(self) -> config.Config:
         """The config as it stands, with any chosen models applied."""
-        return self.cfg.with_models(self.models, self.endpoints)
+        # Both maps read together: never a new address with the old model.
+        with self.lock:
+            models, endpoints = self.models, self.endpoints
+        return self.cfg.with_models(models, endpoints)
 
     def set_model(self, engine: str, model: str) -> dict:
         if engine not in self.cfg.engines:
@@ -812,7 +815,7 @@ class State:
                 try:
                     raw = json.loads((d / "session.json").read_text())
                     raw["id"]
-                except (OSError, ValueError, KeyError):
+                except (OSError, ValueError, KeyError, TypeError):
                     continue
                 out.append({"id": raw["id"], "title": raw.get("title", ""),
                             "segments": len(raw.get("segments", [])),

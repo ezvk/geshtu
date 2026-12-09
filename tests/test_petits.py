@@ -74,7 +74,8 @@ def test_builtins_match_the_entry_points():
 
 def test_a_truncated_session_does_not_hide_the_others(tmp_path):
     for nom, contenu in (("2026-12-01_10-00", '{"id": "2026-12-01_10-00", "segments": [1]}'),
-                         ("2026-12-02_10-00", '{"id": "2026-')):
+                         ("2026-12-02_10-00", '{"id": "2026-'),
+                         ("2026-12-03_10-00", '["not", "an", "object"]')):
         (tmp_path / nom).mkdir()
         (tmp_path / nom / "session.json").write_text(contenu)
     st = daemon.State.__new__(daemon.State)
