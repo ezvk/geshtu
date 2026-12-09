@@ -743,10 +743,12 @@ class State:
                             % (session.id, session.id))
             except Exception:                            # noqa: BLE001
                 pass
-        for arret in (self.direct.stop, capture.stop if capture else None):
+        # The reading aloud too: its pw-play would outlive us otherwise.
+        for nom in ("direct", "lecteur", "capture"):
             try:
-                if arret:
-                    arret()
+                objet = capture if nom == "capture" else getattr(self, nom)
+                if objet is not None:
+                    objet.stop()
             except Exception:                            # noqa: BLE001
                 pass
 
