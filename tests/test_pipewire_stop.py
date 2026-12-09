@@ -69,5 +69,7 @@ def test_stop_signals_no_group(tmp_path, monkeypatch):
     envoyes = []
     monkeypatch.setattr(pipewire.os, "kill", lambda pid, sig: envoyes.append(pid))
     monkeypatch.setattr(pipewire.PipeWireSource, "_cut_links", lambda self, s: None)
+    # Never the real PipeWire: on utu it would destroy a live geshtu-tap.
+    monkeypatch.setattr(pipewire.PipeWireSource, "_destroy_sink", lambda self: None)
     pipewire.PipeWireSource().stop(s)
     assert envoyes == []
