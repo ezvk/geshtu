@@ -26,7 +26,13 @@ class Mp3Sink:
 
     def deliver(self, session, cfg, report) -> None:
         # Already done: the names were changed and the note is being rewritten.
+        # ⚠️ OR A REPROCESS: ensure_mixed() decoded the MP3 back to mixed.wav
+        # and the transcription cut it into slices -- some 600 MB a meeting,
+        # left in the session folder for good. The MP3 is the copy; they go.
         if session.audio and session.audio.exists():
+            if (session.root / "mixed.wav").exists() or (session.root / "slices").exists():
+                self._menage(session, report)
+                session.save()
             return
         # No note, no MP3 beside it -- and the WAV stay, so nothing is lost
         # when the transcription failed and the session is reprocessed later.
