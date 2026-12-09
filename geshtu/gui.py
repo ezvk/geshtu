@@ -58,7 +58,7 @@ class Window(Gtk.ApplicationWindow):
         self.traduction_active = False
         self.en_vol = False
         self.recharge = False          # charge_traducteurs() is rebuilding the menu
-        self.langue_relue = False      # montre_langue() is setting the menu
+        self.reglage_relu = False      # montre_reglages() is setting the menus
         self.traducteurs_essai = 0.0
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -528,34 +528,45 @@ class Window(Gtk.ApplicationWindow):
     def au_premier_plan(self, *_args) -> None:
         if self.is_active():
             self.auto_reload()
-            self.relis_langue()
+            self.relis_reglages()
 
-    def relis_langue(self) -> None:
-        """⚠️ UNTIL `status` CARRIES THE LANGUAGES: the menu was read once at
-        opening, so after `geshtu lang en` in a terminal it still showed
-        « français » while Start went out in English. Read again whenever the
-        window comes back to the front, off the GTK thread."""
+    def relis_reglages(self) -> None:
+        """⚠️ UNTIL `status` CARRIES THE LANGUAGES: the menus were read once at
+        opening, so after `geshtu lang en` in a terminal the window still
+        showed « français » while Start went out in English -- and a window
+        opened while the daemon was down kept its defaults for good. Read
+        again when the window comes back to the front and when the daemon
+        first answers, off the GTK thread."""
         def work():
-            r = self.lis({"cmd": "get-language"})
-            GLib.idle_add(self.montre_langue, r.get("language"))
+            lu = {c: self.lis({"cmd": c}) for c in ("get-language", "get-entree", "get-cible")}
+            GLib.idle_add(self.montre_reglages, lu)
         threading.Thread(target=work, daemon=True).start()
 
-    def montre_langue(self, langue) -> bool:
-        if langue in ("en", "fr") and langue != self.lang_code():
-            self.langue_relue = True       # shown, not chosen: nothing to save
-            try:
+    def montre_reglages(self, lu: dict) -> bool:
+        self.reglage_relu = True           # shown, not chosen: nothing to save
+        try:
+            langue = lu["get-language"].get("language")
+            if langue in ("en", "fr"):
                 self.lang.set_selected(0 if langue == "en" else 1)
-            finally:
-                self.langue_relue = False
+            e = lu["get-entree"].get("langue_entree")
+            if e in self.entrees:
+                self.entree.set_selected(self.entrees.index(e))
+            c = lu["get-cible"].get("langue_cible")
+            if c in self.cibles:
+                self.cible.set_selected(self.cibles.index(c))
+        finally:
+            self.reglage_relu = False
         return False
 
     def set_language(self, _drop, _param) -> None:
-        if self.langue_relue:
+        if self.reglage_relu:
             return
         r = call({"cmd": "set-language", "language": self.lang_code()})
         self.log(r.get("error") or ("summary in %s from now on" % r["language"]))
 
     def set_entree(self, _drop, _param) -> None:
+        if self.reglage_relu:
+            return
         i = self.entree.get_selected()
         if not 0 <= i < len(self.entrees):
             return
@@ -593,6 +604,8 @@ class Window(Gtk.ApplicationWindow):
                                     % ("activée" if r["ecran"] else "coupée")))
 
     def set_cible(self, _drop, _param) -> None:
+        if self.reglage_relu:
+            return
         i = self.cible.get_selected()
         if not 0 <= i < len(self.cibles):
             return
@@ -724,7 +737,10 @@ class Window(Gtk.ApplicationWindow):
                       self.traduire, self.lire, self.lire_sel, self.lire_stop):
                 w.set_sensitive(False)
             return False
-        self.demon_ok = True
+        if not self.demon_ok:
+            # Opened without a daemon: its menus hold defaults, not its choices.
+            self.demon_ok = True
+            self.relis_reglages()
         mode, self.action = etat_demon.depuis(r)
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))
