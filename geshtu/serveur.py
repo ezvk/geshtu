@@ -362,6 +362,13 @@ class Serveurs:
         return out
 
     def arrete_tout(self, pourquoi: str = "") -> list[str]:
+        # ⚠️ ALL SIGNALLED FIRST, THEN EACH WAITED FOR. One by one, each could
+        # take its 15 s grace (+30 s after SIGKILL): two servers came close to
+        # systemd's 90 s TimeoutStopSec, after which everything is SIGKILLed.
+        for s in self.tous.values():
+            with s.lock:
+                if s.vivant():
+                    s.proc.terminate()
         return [nom for nom, s in self.tous.items() if s.arrete(pourquoi)]
 
 

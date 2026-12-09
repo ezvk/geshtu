@@ -431,7 +431,11 @@ class State:
                     except OSError:
                         pass
             self.report("%s : arrêtée sans transcription" % libelle)
-            commandes.dire("%s annulée" % libelle.capitalize())
+            # ⚠️ NOT WAITED FOR: the caller holds our lock, and the
+            # notification is a subprocess of up to 5 s -- during which
+            # every status() of the window and the tray would hang.
+            threading.Thread(target=commandes.dire, args=("%s annulée" % libelle.capitalize(),),
+                             daemon=True).start()
             return {"ok": True, "session": nom, "discarded": True}
         return None
 
@@ -694,6 +698,39 @@ class State:
                 "%s = %s" % kv for kv in sorted(propres.items())))
         return {"ok": True, "session": session.id, "noms": propres,
                 "queued": bool(session.segments)}
+
+    def arrete_en_cours(self) -> None:
+        """The daemon is stopping (systemd SIGTERM: every deploy, every
+        restart): end what is recording rather than let it die unrecorded.
+
+        ⚠️ NEVER RAISES -- this runs in main()'s finally, before the model
+        servers are stopped. A meeting cut this way is saved with its end and
+        NOT processed (the queue dies with us): the log names the command
+        that takes it up again."""
+        with self.lock:
+            session, self.session = self.session, None
+            courtes = [s for s in (self.dictee_session, self.commande_session) if s]
+            self.dictee_session = self.commande_session = None
+            capture, self.capture_ecran = self.capture_ecran, None
+        for s in ([session] if session else []) + courtes:
+            try:
+                self.source_for(s).stop(s)
+            except Exception:                            # noqa: BLE001
+                pass
+        if session is not None:
+            try:
+                session.ended = time.time()
+                session.save()
+                self.report("daemon stopping during %s: audio kept, `geshtu reprocess %s`"
+                            % (session.id, session.id))
+            except Exception:                            # noqa: BLE001
+                pass
+        for arret in (self.direct.stop, capture.stop if capture else None):
+            try:
+                if arret:
+                    arret()
+            except Exception:                            # noqa: BLE001
+                pass
 
     def status(self) -> dict:
         # ⚠️ READ THE HELPERS' STATE BEFORE TAKING OUR LOCK. They report() (our
@@ -977,6 +1014,7 @@ def main() -> int:
         except KeyboardInterrupt:
             pass
         finally:
+            Handler.state.arrete_en_cours()
             Handler.state.traducteur.stop()
             serveur.GESTION.arrete_tout("daemon stopping")
     path.unlink(missing_ok=True)
