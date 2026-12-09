@@ -76,3 +76,15 @@ def test_clients_do_not_load_the_daemon():
             "sys.exit(1 if 'geshtu.daemon' in sys.modules else 0)")
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
+
+
+@pytest.mark.parametrize("avant, recu, nouveau", [
+    ([], ["a", "b"], ["a", "b"]),
+    (["a", "b"], ["a", "b"], []),
+    (["a", "b"], ["b", "c"], ["c"]),
+    (["a", "b"], ["b", "b"], ["b"]),          # a line repeated is shown again
+    (["x", "b", "b"], ["b", "b", "b"], ["b"]),
+    (["a"], ["z"], ["z"]),                    # no overlap: all of it is new
+])
+def test_nouvelles_lignes(avant, recu, nouveau):
+    assert client.nouvelles_lignes(avant, recu) == nouveau

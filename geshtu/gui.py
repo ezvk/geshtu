@@ -249,6 +249,11 @@ class Window(Gtk.ApplicationWindow):
         haut.add_css_class("frame")
         box.append(haut)
         self.vu = 0
+        # ⚠️ ONE NAMED MARK PER BUFFER, MOVED. An anonymous mark per log line
+        # and per subtitle refresh was never freed: an hour of translation
+        # piled up thousands of them.
+        buf = self.sous_titres.get_buffer()
+        self.fin_st = buf.create_mark("fin", buf.get_end_iter(), False)
 
         # ---- engines -------------------------------------------------
         #
@@ -266,6 +271,9 @@ class Window(Gtk.ApplicationWindow):
         low.set_size_request(-1, 150)
         low.add_css_class("frame")
         box.append(low)
+        buf = self.view.get_buffer()
+        self.fin_log = buf.create_mark("fin", buf.get_end_iter(), False)
+        self.log_demon: list[str] = []
 
         self.reload()
         GLib.timeout_add(1000, self.tick)
@@ -274,8 +282,13 @@ class Window(Gtk.ApplicationWindow):
     def log(self, text: str) -> None:
         buf = self.view.get_buffer()
         buf.insert(buf.get_end_iter(), text.rstrip() + "\n")
-        self.view.scroll_to_mark(
-            buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+        buf.move_mark(self.fin_log, buf.get_end_iter())
+        self.view.scroll_to_mark(self.fin_log, 0, False, 0, 0)
+
+    def bas_st(self) -> None:
+        buf = self.sous_titres.get_buffer()
+        buf.move_mark(self.fin_st, buf.get_end_iter())
+        self.sous_titres.scroll_to_mark(self.fin_st, 0, False, 0, 0)
 
     def reload(self) -> None:
         keep = self.selected_key()
@@ -659,8 +672,7 @@ class Window(Gtk.ApplicationWindow):
                 buf = self.sous_titres.get_buffer()
                 buf.set_text("\n\n".join(
                     "%s — %s\n%s" % (b["qui"], b["debut"], b["texte"]) for b in blocs))
-                self.sous_titres.scroll_to_mark(
-                    buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+                self.bas_st()
                 self.vu_direct = signe
                 self.vu = -1          # la traduction redessinera quand elle reprendra la zone
         lignes = tr.get("lignes") or []
@@ -674,8 +686,7 @@ class Window(Gtk.ApplicationWindow):
             buf.set_text("\n".join(
                 "%s  %s" % (l["quand"], l["traduction"] or "(%s)" % l["original"])
                 for l in lignes))
-            self.sous_titres.scroll_to_mark(
-                buf.create_mark(None, buf.get_end_iter(), False), 0, False, 0, 0)
+            self.bas_st()
             self.vu = len(lignes)
         lec = r.get("lecture") or {}
         etat = lec.get("etat", "idle")
@@ -690,11 +701,12 @@ class Window(Gtk.ApplicationWindow):
             self.lire.set_label(("⏸ Pause" if etat == "playing" else "▶ Reprendre")
                                 + " — " + (lec.get("titre") or "")[:40])
         self.lire_stop.set_sensitive(etat in ("playing", "paused", "preparing"))
-        buf = self.view.get_buffer()
-        known = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
-        for line in r.get("log", []):
-            if line not in known:
-                self.log(line)
+        # The daemon sends its last lines: show what follows the overlap with
+        # the previous answer (client.nouvelles_lignes).
+        recues = list(r.get("log", []))
+        for line in client.nouvelles_lignes(self.log_demon, recues):
+            self.log(line)
+        self.log_demon = recues
         return False
 
 

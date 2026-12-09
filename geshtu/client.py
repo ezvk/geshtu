@@ -50,3 +50,17 @@ def hms(seconds: float) -> str:
     s = int(seconds)
     return "%02d:%02d:%02d" % (s // 3600, (s % 3600) // 60, s % 60)
 
+
+
+def nouvelles_lignes(anciennes: list[str], recues: list[str]) -> list[str]:
+    """The lines of `recues` (the daemon's last N log lines) not yet shown,
+    given the previous answer `anciennes`: what follows their longest overlap.
+
+    ⚠️ NOT « is this line already somewhere in the window's text ». That test
+    dropped a line repeated, a line contained in a longer one, or one the
+    window had written itself, and re-read the whole log every second.
+    """
+    for k in range(min(len(anciennes), len(recues)), 0, -1):
+        if anciennes[-k:] == recues[:k]:
+            return recues[k:]
+    return list(recues)
