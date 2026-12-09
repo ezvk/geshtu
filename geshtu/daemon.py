@@ -615,6 +615,10 @@ class State:
             self.capture_ecran.stop()
             self.capture_ecran = None
 
+        pertes = _suivi(session.root)["pertes"]
+        if pertes:
+            self.report("⚠️  the stream followed was lost %d time(s) during the recording "
+                        "-- silence was recorded meanwhile (perdu.log)" % pertes)
         from geshtu import audio
         for track in session.tracks:
             if track.segments:
@@ -694,6 +698,9 @@ class State:
                 "direct": direct_,
                 "locuteurs_defaut": self.cfg.raw.get("diarisation", {}).get("speakers"),
                 "ecran": self.ecran_actif(),
+                # The stream followed died and nothing could replace it: the
+                # recording is taking silence (builtin/pipewire.py, suivi).
+                "source_perdue": bool(s) and _suivi(s.root)["perdu"],
             }
 
     def sessions(self) -> list[dict]:
@@ -880,6 +887,11 @@ class Handler(socketserver.StreamRequestHandler):
 class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+
+
+def _suivi(root) -> dict:
+    from geshtu.builtin import pipewire
+    return pipewire.suivi(root)
 
 
 def main() -> int:

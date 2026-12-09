@@ -324,6 +324,10 @@ class PipeWireSource:
         ⚠️ ONLY WHEN THAT TITLE NAMES ONE STREAM: never « AudioStream » nor an
         empty one, never among two candidates. A reloaded tab with a generic
         title is no longer followed -- silence rather than the next tab.
+
+        ⚠️ AND THAT SILENCE IS SAID, never implicit: the watcher writes each
+        loss and each recovery to perdu.log in the session folder, read by
+        suivi() for the daemon's status and its stop report.
         """
         spec = {
             "node": node_id,
@@ -507,10 +511,21 @@ def resolve(objs, props_of):
     return []
 
 
+def note(quoi):
+    with (root / "perdu.log").open("a") as fh:
+        fh.write("{:.0f} {} {}\\n".format(time.time(), quoi, spec.get("node")))
+
+
+perdu = False
 while (root / "watch.pid").exists():
     objs = dump()
     props_of = {o.get("id"): ((o.get("info") or {}).get("props") or {}) for o in objs}
     nodes = resolve(objs, props_of)
+    # One stream followed: its loss is written down, and so is its recovery.
+    # A whole application playing nothing for a while is not a loss.
+    if not spec.get("appli") and bool(nodes) == perdu:
+        perdu = not nodes
+        note("perdu" if perdu else "repris")
     if nodes:
         tap = {}
         for o in objs:
@@ -537,6 +552,18 @@ while (root / "watch.pid").exists():
                     fh.write("%%d\\t%%d\\n" %% (o["id"], dst))
     time.sleep(2)
 """ % SINK
+
+
+def suivi(root) -> dict:
+    """What the watcher wrote about the stream it follows: {"perdu": lost
+    right now, "pertes": how many times}. Nothing written, nothing lost."""
+    try:
+        lignes = (root / "perdu.log").read_text().split("\n")
+    except OSError:
+        return {"perdu": False, "pertes": 0}
+    etats = [ligne.split()[1] for ligne in lignes if len(ligne.split()) >= 2]
+    return {"perdu": bool(etats) and etats[-1] == "perdu",
+            "pertes": etats.count("perdu")}
 
 
 def _alive(pid: int) -> bool:
