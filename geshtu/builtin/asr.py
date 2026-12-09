@@ -8,6 +8,7 @@ from geshtu.models import Segment
 from geshtu.traduction import FANTOMES
 
 TARGET = 120.0          # seconds aimed at per slice
+SUITE = 5               # failures in a row that mean the server is down
 
 
 class Transcribe:
@@ -31,10 +32,35 @@ class Transcribe:
         work = session.root / "slices"
         work.mkdir(exist_ok=True)
         session.segments = []
+        # ⚠️ ONE SLICE THAT FAILS MUST NOT COST THE MEETING. A 500 from the
+        # model server on slice 300 of 800 raised out of the stage: no
+        # chapters, no note, for one bad request. A slice that fails is now a
+        # hole, counted and said in the log (ezvk's call: in the log only, not
+        # in the note). But a server that is DOWN fails every slice, and each
+        # failure can take a full timeout: after SUITE failures in a row the
+        # stage stops -- raising when nothing was transcribed at all (the
+        # stage then failed, as before), keeping what it has otherwise.
+        perdues: list[tuple[float, float]] = []
+        de_suite = 0
         for i, (start, end) in enumerate(bounds):
             piece = audio.slice_out(session.mixed, work / ("%03d.wav" % i),
                                     start, end, cfg.rate)
-            text = engines.transcribe(engine, piece, session.langue_entree or None)
+            try:
+                text = engines.transcribe(engine, piece, session.langue_entree or None)
+            except Exception as exc:                     # noqa: BLE001
+                perdues.append((start, end))
+                de_suite += 1
+                report("  slice %d/%d failed: %s" % (i + 1, len(bounds), exc))
+                if de_suite >= SUITE:
+                    if not session.segments:
+                        raise
+                    perdues += bounds[i + 1:]
+                    report("⚠️  %d slices failed in a row -- the model server looks "
+                           "down, transcription stopped at slice %d/%d"
+                           % (SUITE, i + 1, len(bounds)))
+                    break
+                continue
+            de_suite = 0
             # ⚠️ A SLICE THAT SAYS ONLY « Merci. » IS SILENCE. Seen on the
             # 2026-10-20 meeting note: dozens of lone « Merci. » on the quiet
             # gaps, the known Whisper invention the live views already drop.
@@ -48,6 +74,10 @@ class Transcribe:
             report("  slice %d/%d  %.0f-%.0f s  %d words%s"
                    % (i + 1, len(bounds), start, end, len(text.split()),
                       "  " + seg.speaker if seg.speaker else ""))
+        if perdues:
+            report("⚠️  %d slices lost (%.0f s) -- the transcript has holes; "
+                   "reprocess the session to try them again"
+                   % (len(perdues), sum(b - a for a, b in perdues)))
 
 
 def _qui(turns, start, end):
