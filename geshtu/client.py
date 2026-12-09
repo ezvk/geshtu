@@ -50,7 +50,10 @@ def call(msg: dict, timeout: float | None = None) -> dict:
         raise DemonInjoignable("%s: %s" % (path, exc)) from exc
     if not ligne.endswith(b"\n"):
         raise DemonInjoignable("incomplete answer from %s" % path)
-    return json.loads(ligne)
+    try:
+        return json.loads(ligne)
+    except ValueError as exc:      # JSONDecodeError and UnicodeDecodeError are ones
+        raise DemonInjoignable("unreadable answer from %s: %s" % (path, exc)) from exc
 
 
 def hms(seconds: float) -> str:

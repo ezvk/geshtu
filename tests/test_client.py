@@ -94,3 +94,17 @@ def test_clients_do_not_load_the_daemon():
 ])
 def test_nouvelles_lignes(avant, recu, nouveau):
     assert client.nouvelles_lignes(avant, recu) == nouveau
+
+
+def test_a_garbled_answer_is_unreachable_not_a_valueerror(demon):
+    demon(lambda c: c.sendall(b"\xff\xfe pas du json\n"))
+    with pytest.raises(client.DemonInjoignable):
+        client.call({"cmd": "status"})
+
+
+def test_a_local_valueerror_is_not_blamed_on_the_daemon(monkeypatch):
+    def casse(msg, *a, **k):
+        raise ValueError("a bug of ours")
+    monkeypatch.setattr(cli, "call", casse)
+    with pytest.raises(ValueError):
+        cli.main(["status"])
