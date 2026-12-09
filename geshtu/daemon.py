@@ -67,6 +67,10 @@ class State:
         self.commande_session: models.Session | None = None
         self.source_name = "pipewire"
         self.busy = ""                       # non-empty while a stage runs
+        # ⚠️ WHAT THE WORKER IS REALLY DOING, which `busy` stops saying once an
+        # abandon frees the window: the run goes on until its next progress
+        # line. `noms` and `resumer` ask this one -- the window asks `busy`.
+        self.travail = ""
         # Raised by `abandon` (pipeline.Abandon): the run in progress stops at
         # its next progress line. Cleared when the next run starts.
         self.annule = threading.Event()
@@ -337,7 +341,7 @@ class State:
                 # `abandon` landing in between was wiped and the run went on
                 # while the window said idle.
                 self.annule.clear()
-                self.busy = session.id
+                self.busy = self.travail = session.id
             try:
                 self._verifier_modeles()
                 pipeline.process(session, self.active(), self.report, etapes,
@@ -350,7 +354,7 @@ class State:
                 self.report(traceback.format_exc())
             finally:
                 with self.lock:
-                    self.busy = ""
+                    self.busy = self.travail = ""
 
     # -- commands -------------------------------------------------------
     def source(self):
@@ -670,7 +674,7 @@ class State:
         with self.lock:
             en_cours = self.session is not None
             session = self.session or self.derniere
-            occupe = session is not None and self.busy == session.id
+            occupe = session is not None and self.travail == session.id
         if en_cours:
             self.direct.nommer(propres)
             return {"ok": True, "session": session.id, "noms": propres, "direct": True}
@@ -681,10 +685,15 @@ class State:
         session.noms = propres
         session.save()
         if session.segments:
-            pipeline.deliver(session, self.active(), self.report)
-            self.report("names applied, note rewritten: %s" % ", ".join(
+            # ⚠️ THROUGH THE QUEUE, never from this socket thread: the worker
+            # may still hold this very session (an abandoned run not yet
+            # stopped), and `mp3` would then delete the WAVs under it. An
+            # empty stage list = the sinks alone, after whatever runs now.
+            self.jobs.put((session, []))
+            self.report("names applied, note queued for rewriting: %s" % ", ".join(
                 "%s = %s" % kv for kv in sorted(propres.items())))
-        return {"ok": True, "session": session.id, "noms": propres}
+        return {"ok": True, "session": session.id, "noms": propres,
+                "queued": bool(session.segments)}
 
     def status(self) -> dict:
         # ⚠️ READ THE HELPERS' STATE BEFORE TAKING OUR LOCK. They report() (our
@@ -708,6 +717,9 @@ class State:
                 "tracks": [{"kind": t.kind, "source": t.source,
                             "level_db": t.level_db} for t in (s.tracks if s else [])],
                 "processing": self.busy,
+                # Abandoned but not stopped yet: the window is free, the
+                # worker is not -- named, so no client shows a false idle.
+                "abandon": self.travail if (self.travail and not self.busy) else "",
                 # ⚠️ MINIMAL GUI PIECES, NOT A REDESIGN. tray.py's existing
                 # poll picks these up for free; no new window, no new icon.
                 "dictating": self.dictee_session is not None,
@@ -782,7 +794,7 @@ class State:
         # encore de tranches : « la dernière transcrite » serait alors la
         # PRÉCÉDENTE, et on résumerait la mauvaise réunion sans le dire.
         with self.lock:
-            occupe = self.busy or not self.jobs.empty()
+            occupe = self.travail or not self.jobs.empty()
         if occupe:
             return {"ok": False, "error": "un traitement est en cours -- résumer après"}
         if sid:
