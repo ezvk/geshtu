@@ -7,15 +7,25 @@ import threading
 import tomllib
 import types
 
+import pytest
+
 from geshtu import commandes, config, daemon, engines, plugins
 
 
-def test_chat_null_content_is_empty_text(monkeypatch):
-    rep = {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}
+def repond(monkeypatch, contenu):
+    rep = {"choices": [{"message": {"content": contenu}, "finish_reason": "stop"}]}
     monkeypatch.setattr(engines.urllib.request, "urlopen",
                         lambda *a, **k: io.BytesIO(json.dumps(rep).encode()))
-    eng = config.Engine(name="llm", endpoint="http://h:1/v1/chat/completions", model="m")
-    assert engines.chat(eng, "q") == ""
+    return config.Engine(name="llm", endpoint="http://h:1/v1/chat/completions", model="m")
+
+
+def test_chat_null_content_is_a_named_error(monkeypatch):
+    with pytest.raises(RuntimeError, match="no text in the answer"):
+        engines.chat(repond(monkeypatch, None), "q")
+
+
+def test_chat_empty_content_is_still_empty_text(monkeypatch):
+    assert engines.chat(repond(monkeypatch, "  "), "q") == ""
 
 
 def test_nombre_takes_the_longest_word():
@@ -25,8 +35,16 @@ def test_nombre_takes_the_longest_word():
     assert commandes.nombre("bureau dix", table) == "10"
 
 
-def test_correspond_on_an_empty_table():
-    r = commandes.correspond("plein écran", {"commandes": []}, pathlib.Path("/x"), None)
+def test_correspond_on_an_empty_table(tmp_path, monkeypatch):
+    # A real table file and a working embedder: only the empty table can fail.
+    table = {"commandes": []}
+    chemin = tmp_path / "commandes.json"
+    chemin.write_text(json.dumps(table))
+    monkeypatch.setattr(commandes, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(commandes, "ETAT_DUR", tmp_path / "etat")
+    monkeypatch.setattr(commandes.engines, "embed", lambda e, phrases: [[1.0] for _ in phrases])
+    eng = config.Engine(name="embed", endpoint="http://h:1/v3/embeddings", model="m")
+    r = commandes.correspond("plein écran", table, chemin, eng)
     assert r["retenu"] is False
 
 
