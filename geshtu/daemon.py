@@ -333,13 +333,20 @@ class State:
         while True:
             session, etapes = self.jobs.get()
             with self.lock:
+                # ⚠️ CLEARED BEFORE THE RUN IS VISIBLE. Cleared after, an
+                # `abandon` landing in between was wiped and the run went on
+                # while the window said idle.
+                self.annule.clear()
                 self.busy = session.id
-            self.annule.clear()
             try:
                 self._verifier_modeles()
                 pipeline.process(session, self.active(), self.report, etapes,
                                  annule=self.annule)
-            except Exception:                            # noqa: BLE001
+            # ⚠️ BaseException: Config.engine() raises SystemExit for an
+            # undeclared engine, which went through `except Exception`, killed
+            # this thread and left a daemon that answered every command and
+            # processed nothing until restarted.
+            except BaseException:                        # noqa: BLE001
                 self.report(traceback.format_exc())
             finally:
                 with self.lock:
@@ -805,7 +812,9 @@ class Handler(socketserver.StreamRequestHandler):
                 continue
             try:
                 self._send(self._dispatch(msg))
-            except Exception as exc:                     # noqa: BLE001
+            # SystemExit too (Config.engine()): uncaught, it ended this
+            # connection with no answer at all.
+            except (Exception, SystemExit) as exc:       # noqa: BLE001
                 self._send({"ok": False, "error": str(exc)})
 
     def _send(self, obj) -> None:
