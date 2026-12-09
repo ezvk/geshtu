@@ -121,9 +121,17 @@ class State:
         # ⚠️ PROBED BEFORE IT IS KEPT. A typo would otherwise sit there until
         # the next meeting's summary fails, an hour later, with the room gone.
         try:
-            offered = [m["name"] for m in engines.available(trial)]
+            dispo = engines.available(trial)
         except RuntimeError as exc:
             return {"ok": False, "error": str(exc)}
+        offered = [m["name"] for m in dispo]
+        # ⚠️ A BARE HOST GETS THE CONFIGURED VERSION, which is /v3 for an OVMS
+        # engine. Only OVMS answers /v1/config (state != "listed"); any other
+        # server listed on /v1/models does not serve /v3 -- say so now rather
+        # than let every request 404.
+        if "/v3/" in url and dispo and all(m["state"] == "listed" for m in dispo):
+            return {"ok": False, "error": "%s is not OVMS and has no /v3 routes -- "
+                    "type its address with /v1, e.g. %s/v1" % (saisie.strip(), saisie.strip())}
         if url == configured:
             self.endpoints.pop(engine, None)
         else:

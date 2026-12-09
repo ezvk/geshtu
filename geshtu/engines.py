@@ -28,9 +28,16 @@ def endpoint_for(saisie: str, configured: str) -> str:
         url = "http://" + url
     if re.search(r"/v[13]/.+", url):
         return url
-    base = re.sub(r"/v[13]$", "", url.rstrip("/"))
-    m = re.search(r"/v[13]/.*$", configured)
-    return base + (m.group(0) if m else "/v1/chat/completions")
+    url = url.rstrip("/")
+    m = re.search(r"(/v[13])(/.*)$", configured)
+    version, route = m.groups() if m else ("/v1", "/chat/completions")
+    # ⚠️ A VERSION TYPED IN IS KEPT. « http://utu:8080/v1 » used to lose its
+    # /v1 for the configured /v3 -- OVMS's route, which llama-server does not
+    # serve -- and the probe still passed (it falls back to /v1/models), so
+    # the summary failed with a 404 an hour later.
+    if re.search(r"/v[13]$", url):
+        return url + route
+    return url + version + route
 
 
 def available(engine) -> list[dict]:

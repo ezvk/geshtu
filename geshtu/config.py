@@ -278,16 +278,20 @@ class Config:
             return self
         engines = {}
         for name, eng in self.engines.items():
+            # WHERE the model runs: a server started by hand (Jan's llama, a
+            # test box) is runtime state, not config. Pointing a managed engine
+            # elsewhere takes it out of geshtu's hands.
+            # ⚠️ WHERE FIRST, THEN WHICH MODEL. The model choice below is
+            # refused to a managed engine; tested before the redirection, it
+            # was refused to a managed engine just sent to Jan, which then got
+            # asked for geshtu's own model name and answered 404.
+            if endpoints.get(name):
+                eng = dataclasses.replace(eng, endpoint=endpoints[name], serveur="")
             # ⚠️ NOT FOR A MANAGED ENGINE: its name is the one geshtu serves its
             # `modele` under, and another name would be asked of a server that
             # has no such model.
             if chosen.get(name) and not eng.serveur:
                 eng = dataclasses.replace(eng, model=chosen[name])
-            # Same reasoning for WHERE the model runs: a server started by
-            # hand (Jan's llama, a test box) is runtime state, not config.
-            # Pointing a managed engine elsewhere takes it out of geshtu's hands.
-            if endpoints.get(name):
-                eng = dataclasses.replace(eng, endpoint=endpoints[name], serveur="")
             engines[name] = eng
         return dataclasses.replace(self, engines=engines)
 
