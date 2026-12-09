@@ -127,3 +127,30 @@ def test_direct_data_reads_the_header_only(tmp_path, monkeypatch):
         fh.write(b"\1\0\1")
     assert direct._data(f) == (attendu, 2002)
     assert direct._duree(f) == pytest.approx(2002 / 2 / 16000)
+
+
+def test_a_header_still_being_written_has_no_data_yet(tmp_path):
+    """The chunks written so far end exactly at the end of the file, one of
+    them a LIST holding « data »: the samples have not begun -- None, not the
+    offset of that word."""
+    fmt = struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16)
+    liste = b"INFOICMT\x0c\x00\x00\x00data is here"
+    corps = (b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt
+             + b"LIST" + struct.pack("<I", len(liste)) + liste)
+    f = tmp_path / "partiel.wav"
+    f.write_bytes(b"RIFF" + struct.pack("<I", 0) + corps)
+    with f.open("rb") as fh:
+        assert audio.debut_data(fh) is None
+    f.write_bytes(b"RIFF" + struct.pack("<I", 0) + corps + b"da")   # next id half written
+    with f.open("rb") as fh:
+        assert audio.debut_data(fh) is None
+
+
+def test_a_size_past_the_end_still_falls_back_to_the_search(tmp_path):
+    fmt = struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16)
+    corps = (b"WAVE" + b"fmt " + struct.pack("<I", 9999) + fmt
+             + b"data" + struct.pack("<I", 4) + b"\0\0\0\0")
+    f = tmp_path / "abime.wav"
+    f.write_bytes(b"RIFF" + struct.pack("<I", 0) + corps)
+    with f.open("rb") as fh:
+        assert audio.debut_data(fh) == 44
