@@ -402,7 +402,7 @@ class State:
         # calibration this threshold exists to guard against.
         if audio.is_silent(wav, rms_threshold=350.0):
             return ""
-        return engines.transcribe(self.cfg.engine("asr"), wav, self.langue_entree())
+        return engines.transcribe(self.active().engine("asr"), wav, self.langue_entree())
 
     def _abandonne_courte(self) -> dict | None:
         """End a running dictation or voice command WITHOUT transcribing it.
@@ -486,7 +486,7 @@ class State:
             return {"ok": True, "started": False, "text": texte, "matched": False}
 
         seuil = self.cfg.raw.get("dictation", {}).get("threshold")
-        r = commandes.correspond(texte, table, chemin, self.cfg.engine("embed"), seuil)
+        r = commandes.correspond(texte, table, chemin, self.active().engine("embed"), seuil)
         if not r["retenu"]:
             self.report("commande : REJET %.3f « %s » (plus proche : %s)"
                         % (r["score"], texte[:60], r["id"]))
@@ -532,6 +532,10 @@ class State:
 
     def start(self, keys: list[str], language: str, entree: str | None = None,
               locuteurs: int | None = None) -> dict:
+        # Nothing to record: refused, rather than a session with no track
+        # that says « recording » and queues an empty run at stop.
+        if not keys:
+            return {"ok": False, "error": "no target -- see `geshtu targets`"}
         # One capture at a time: both use the same capture sink. Asked BEFORE our
         # lock (see status()).
         if self.traducteur.status()["etat"] != "idle":
