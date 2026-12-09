@@ -540,6 +540,17 @@ while (root / "watch.pid").exists():
 
 
 def _alive(pid: int) -> bool:
+    """⚠️ A CHILD THAT EXITED IS A ZOMBIE UNTIL SOMEONE WAITS FOR IT, and
+    kill(pid, 0) succeeds on a zombie. pw-record and the watcher are this
+    daemon's children, never waited for: stop() saw them « alive » for its
+    whole five seconds after they had exited, unless another thread happened
+    to start a subprocess (which reaps them) meanwhile. Reaped here first; a
+    recorder left by a previous daemon is not our child and is only probed."""
+    try:
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:
+            return False
+    except ChildProcessError:
+        pass
     try:
         os.kill(pid, 0)
         return True
