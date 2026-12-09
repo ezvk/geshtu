@@ -16,6 +16,7 @@ def etat(monkeypatch, faits):
     st.busy = ""
     st.travail = ""
     st.incomplets = set()
+    st.cfg = types.SimpleNamespace(stages=["transcribe"])
     st.journal = []
     st.report = st.journal.append
     st._verifier_modeles = lambda: None
