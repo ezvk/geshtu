@@ -11,6 +11,7 @@ because it makes healthy work look dead.
 from __future__ import annotations
 
 import threading
+import time
 
 import gi
 
@@ -52,6 +53,8 @@ class Window(Gtk.ApplicationWindow):
         self.action = "start"
         self.traduction_active = False
         self.en_vol = False
+        self.recharge = False          # charge_traducteurs() is rebuilding the menu
+        self.traducteurs_essai = 0.0
 
         box =Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
@@ -248,7 +251,9 @@ class Window(Gtk.ApplicationWindow):
         haut = Gtk.ScrolledWindow(vexpand=True, child=self.sous_titres)
         haut.add_css_class("frame")
         box.append(haut)
-        self.vu = 0
+        # What the subtitle zone last drew: a signature, not a count (see apply()).
+        self.vu: tuple | int = (0,)
+        self.vu_direct: tuple | None = None
         # ⚠️ ONE NAMED MARK PER BUFFER, MOVED. An anonymous mark per log line
         # and per subtitle refresh was never freed: an hour of translation
         # piled up thousands of them.
@@ -291,7 +296,6 @@ class Window(Gtk.ApplicationWindow):
         self.sous_titres.scroll_to_mark(self.fin_st, 0, False, 0, 0)
 
     def reload(self) -> None:
-        keep = self.selected_key()
         r = call({"cmd": "targets"})
         # ⚠️ LE MICRO EST UNE LIGNE COMME LES AUTRES. Il a ete une case a
         # cocher separee ; ezvk : « checkbox also record my mic is useless as
@@ -483,7 +487,7 @@ class Window(Gtk.ApplicationWindow):
         self.recharge = False
 
     def set_traducteur(self, _drop, _param) -> None:
-        if getattr(self, "recharge", False):
+        if self.recharge:
             return
         i = self.traducteur.get_selected()
         if not 0 <= i < len(self.traducteurs):
@@ -568,7 +572,8 @@ class Window(Gtk.ApplicationWindow):
             if not path:
                 return
             r = call({"cmd": "start", "targets": ["file:" + path],
-                      "language": self.lang_code()})
+                      "language": self.lang_code(),
+                      "locuteurs": int(self.locuteurs.get_value()) or None})
             if not r.get("ok"):
                 self.log(r.get("error", "could not open it"))
                 return
@@ -651,7 +656,10 @@ class Window(Gtk.ApplicationWindow):
         self.ecran.set_sensitive(not self.recording)
         tr = r.get("traduction") or {}
         self.traduction_active = tr.get("etat") == "running"
-        if self.traducteurs == ["—"]:
+        # Asked again while the daemon offers none -- every 30 s, not on the
+        # GTK thread every second.
+        if self.traducteurs == ["—"] and time.monotonic() - self.traducteurs_essai > 30:
+            self.traducteurs_essai = time.monotonic()
             self.charge_traducteurs()
         self.sources_menu.set_sensitive(not self.recording and not self.traduction_active)
         self.traduire.set_label("⏹ Arrêter la traduction" if self.traduction_active
@@ -667,8 +675,11 @@ class Window(Gtk.ApplicationWindow):
         # jusqu'à une traduction ou un nouvel enregistrement.
         blocs = (r.get("direct") or {}).get("blocs") or []
         if blocs and not self.traduction_active:
-            signe = (len(blocs), len(blocs[-1]["texte"]))
-            if signe != getattr(self, "vu_direct", None):
+            # The speakers too: « Nommer » during a recording renames blocks
+            # that are already there (direct._blocs applies the names).
+            signe = (len(blocs), blocs[-1]["debut"], len(blocs[-1]["texte"]),
+                     tuple(b["qui"] for b in blocs))
+            if signe != self.vu_direct:
                 buf = self.sous_titres.get_buffer()
                 buf.set_text("\n\n".join(
                     "%s — %s\n%s" % (b["qui"], b["debut"], b["texte"]) for b in blocs))
@@ -676,9 +687,12 @@ class Window(Gtk.ApplicationWindow):
                 self.vu_direct = signe
                 self.vu = -1          # la traduction redessinera quand elle reprendra la zone
         lignes = tr.get("lignes") or []
-        if blocs and not self.traduction_active:
-            pass
-        elif len(lignes) != self.vu or (lignes and not self.traduction_active and self.vu == 0):
+        # ⚠️ A SIGNATURE, NOT THE COUNT: the daemon sends its last 40 lines
+        # only (traduction.py), so from the 40th sentence on the count no
+        # longer changed and the subtitles stopped.
+        signe_tr = ((len(lignes), lignes[-1]["quand"], lignes[-1]["traduction"])
+                    if lignes else (0,))
+        if not (blocs and not self.traduction_active) and signe_tr != self.vu:
             buf = self.sous_titres.get_buffer()
             # ⚠️ LA TRADUCTION SEULE. ezvk : « il met les deux langues dans le
             # transcript ». L'original ne revient que si la traduction a échoué,
@@ -687,7 +701,7 @@ class Window(Gtk.ApplicationWindow):
                 "%s  %s" % (l["quand"], l["traduction"] or "(%s)" % l["original"])
                 for l in lignes))
             self.bas_st()
-            self.vu = len(lignes)
+            self.vu = signe_tr
         lec = r.get("lecture") or {}
         etat = lec.get("etat", "idle")
         self.lire.set_label({
