@@ -217,6 +217,7 @@ class Capture:
     def _boucle(self) -> None:
         det = Detecteur(self.r)
         echecs = 0
+        echecs_sauve = 0
         while not self.arret.wait(1.0):
             try:
                 gris, w, h = _vignette(self._grim("-s", "0.1", "-t", "ppm", "-"))
@@ -245,8 +246,14 @@ class Capture:
             if not ok:
                 self.toplevel = ""
                 det.attente = True
-                self.report("screen save failed: %s" % (err or "grim"))
+                # A grim killed or dead mid-write leaves half a picture; the
+                # next try has another name, so this one would stay.
+                image.unlink(missing_ok=True)
+                echecs_sauve += 1
+                if echecs_sauve in (1, 30):    # said once, and again if it persists
+                    self.report("screen save failed: %s" % (err or "grim"))
                 continue
+            echecs_sauve = 0
             self.session.ecrans.append(_ecran(t, image))
             self.report("screen kept at %s" % _hms(t))
 

@@ -1,5 +1,7 @@
 """ecran.Capture: a failed save is said and retried; fenetre() prefers a meeting."""
+import itertools
 import json
+import pathlib
 import subprocess
 import threading
 import time
@@ -19,7 +21,10 @@ def capture(tmp_path, monkeypatch, sauve):
     """A Capture on a still picture; `sauve(cmd)` stands for the JPEG grim."""
     monkeypatch.setattr(ecran, "_vignette", lambda cmd: (bytes(64), 8, 8))
     monkeypatch.setattr(ecran, "_ecran", lambda t, image: image)
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: sauve(cmd))
+    def run(cmd, **k):
+        assert k.get("timeout"), "grim without a timeout can hang the capture"
+        return sauve(cmd)
+    monkeypatch.setattr(subprocess, "run", run)
     session = types.SimpleNamespace(root=tmp_path, started=time.time(), ecrans=[])
     lignes = []
     c = ecran.Capture(session, {}, report=lignes.append)
@@ -82,3 +87,45 @@ def test_exact_app_id_prefers_the_meeting_window(monkeypatch):
 def test_exact_app_id_alone(monkeypatch):
     lswt(monkeypatch, [{"app-id": "teams-for-linux", "title": "x", "identifier": "t"}])
     assert ecran.fenetre("teams-for-linux") == "t"
+
+
+def test_a_save_that_keeps_failing_is_said_once_then_again(tmp_path, monkeypatch):
+    # Disk full: the thumbnail works, the JPEG never does.
+    essais = []
+
+    def sauve(cmd):
+        essais.append(cmd)
+        return types.SimpleNamespace(returncode=1, stderr=b"No space left on device")
+    c, session, lignes = capture(tmp_path, monkeypatch, sauve)
+    c.start()
+    for _ in range(500):
+        if len(essais) >= 40:
+            break
+        time.sleep(0.01)
+    c.stop()
+    dites = [ligne for ligne in lignes if "screen save failed" in ligne]
+    assert len(essais) >= 40 and len(dites) == 2      # the 1st and the 30th
+
+
+def test_a_partial_picture_is_removed(tmp_path, monkeypatch):
+    essais = []
+
+    def sauve(cmd):
+        essais.append(cmd)
+        if len(essais) == 1:
+            pathlib.Path(cmd[-1]).write_bytes(b"\xff\xd8 half a jpeg")
+            raise subprocess.TimeoutExpired(cmd, 10)
+        pathlib.Path(cmd[-1]).write_bytes(b"\xff\xd8 whole")
+        return types.SimpleNamespace(returncode=0, stderr=b"")
+    c, session, lignes = capture(tmp_path, monkeypatch, sauve)
+    # Each try at its own second, as in real life: another file name.
+    secondes = itertools.count()
+    monkeypatch.setattr(ecran, "_hms", lambda t: "%06d" % next(secondes))
+    c.start()
+    for _ in range(200):
+        if session.ecrans:
+            break
+        time.sleep(0.01)
+    c.stop()
+    gardes = sorted(p.name for p in (tmp_path / "ecrans").iterdir())
+    assert gardes == [pathlib.Path(session.ecrans[0]).name]
