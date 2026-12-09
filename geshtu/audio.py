@@ -147,7 +147,38 @@ def slice_out(src: pathlib.Path, dst: pathlib.Path, start: float,
     return dst
 
 
-def is_silent(path: pathlib.Path, rms_threshold: float = 120.0) -> bool:
+def debut_data(f) -> int | None:
+    """Offset of the PCM samples in an open WAV file, or None when the header
+    holds no `data` chunk (yet: a recorder may not have written it).
+
+    ⚠️ THE CHUNKS ARE WALKED, NOT SEARCHED. Looking for the bytes « data »
+    finds them wherever they first appear -- in a LIST chunk an encoder wrote
+    before the samples, the offset is wrong and the header is read as audio.
+    Only the ids are trusted while walking: the size of a file still being
+    recorded is not final, but the chunks before its samples are. A header
+    that cannot be walked (not RIFF, a size past the end) falls back to the
+    search, which is what every reader here did before.
+    """
+    f.seek(0)
+    tete = f.read(12)
+    if tete[:4] == b"RIFF" and tete[8:12] == b"WAVE":
+        pos = 12
+        while True:
+            f.seek(pos)
+            chunk = f.read(8)
+            if len(chunk) < 8:
+                break
+            if chunk[:4] == b"data":
+                return pos + 8
+            taille = int.from_bytes(chunk[4:8], "little")
+            pos += 8 + taille + (taille & 1)
+    f.seek(0)
+    i = f.read(4096).find(b"data")
+    return i + 8 if i >= 0 else None
+
+
+def is_silent(path: pathlib.Path, rms_threshold: float = 120.0,
+              bloc: int = 1 << 20) -> bool:
     """Guard against ASR hallucination on an empty recording.
 
     ⚠️ FIND THE `data` CHUNK, never assume it starts at byte 44. Different
@@ -155,19 +186,36 @@ def is_silent(path: pathlib.Path, rms_threshold: float = 120.0) -> bool:
     raised a measured RMS from 0.7 to 335 and let a silent file pass. That bug
     sat dormant for months because the wrong answer was still under the
     threshold, by luck.
+
+    ⚠️ READ IN BLOCKS, AND STOP AS SOON AS THE ANSWER IS KNOWN. The RMS is
+    under the threshold exactly when the sum of squares is under
+    threshold² x samples, and that sum only grows: once a prefix reaches it,
+    the file is not silent. A recording with speech is decided on its first
+    megabyte; only a silent one is read to the end -- in blocks, where it used
+    to be loaded whole and squared in Python, 300 MB and 150 million
+    iterations for a 2 h 35 conference. Same samples as before (from the data
+    chunk to the end of the file), integer arithmetic, same verdict.
     """
+    import array
+    import os
     try:
-        blob = path.read_bytes()
+        f = path.open("rb")
     except OSError:
         return True
-    at = blob.find(b"data")
-    body = blob[at + 8:] if at >= 0 else blob[44:]
-    if len(body) < 2:
-        return True
-    import array
-    pcm = array.array("h")
-    pcm.frombytes(body[:len(body) - (len(body) % 2)])
-    if not pcm:
-        return True
-    rms = (sum(float(v) * v for v in pcm) / len(pcm)) ** 0.5
-    return rms < rms_threshold
+    with f:
+        debut = debut_data(f)
+        if debut is None:
+            debut = 44
+        total = (os.fstat(f.fileno()).st_size - debut) // 2
+        if total <= 0:
+            return True
+        plafond = rms_threshold * rms_threshold * total
+        f.seek(debut)
+        somme = 0
+        while len(brut := f.read(bloc - bloc % 2)) >= 2:
+            pcm = array.array("h")
+            pcm.frombytes(brut[:len(brut) - len(brut) % 2])
+            somme += sum(v * v for v in pcm)
+            if somme >= plafond:
+                return False
+    return True

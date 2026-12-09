@@ -26,7 +26,13 @@ class Mp3Sink:
 
     def deliver(self, session, cfg, report) -> None:
         # Already done: the names were changed and the note is being rewritten.
+        # ⚠️ OR A REPROCESS: ensure_mixed() decoded the MP3 back to mixed.wav
+        # and the transcription cut it into slices -- some 600 MB a meeting,
+        # left in the session folder for good. The MP3 is the copy; they go.
         if session.audio and session.audio.exists():
+            if (session.root / "mixed.wav").exists() or (session.root / "slices").exists():
+                self._menage(session, report)
+                session.save()
             return
         # No note, no MP3 beside it -- and the WAV stay, so nothing is lost
         # when the transcription failed and the session is reprocessed later.
@@ -38,6 +44,13 @@ class Mp3Sink:
         out.mkdir(parents=True, exist_ok=True)
         mp3 = out / (base + ".mp3")
         tmp = out / (base + ".mp3.part")
+        # ⚠️ NEVER OVER ANOTHER RECORDING. This session has no MP3 yet (checked
+        # above), so one under this name is someone else's -- a note deleted by
+        # hand leaves its audio, and emplacement() no longer sees the name as
+        # taken. Its WAV may be gone: it is the only copy.
+        if mp3.exists():
+            report("%s already exists and is not this session's -- WAV kept" % mp3.name)
+            return
         subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                         "-i", str(session.mixed), "-c:a", "libmp3lame",
                         "-b:a", BITRATE, "-ac", "1", "-f", "mp3", str(tmp)],

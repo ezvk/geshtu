@@ -11,6 +11,7 @@ therefore carries a short running digest of the ones before it.
 """
 from __future__ import annotations
 
+import bisect
 import re
 
 from geshtu import engines
@@ -71,6 +72,16 @@ class Summarise:
         words = PROMPTS.get(session.language, PROMPTS["en"])
         digest = ""
         done, titres = [], []
+        # ⚠️ EVERY SCREEN GOES TO A CHAPTER: the last one begun when it was
+        # shown. Taken only inside [start, end) of a chapter, a slide shown
+        # before the first word, between two chapters or after the last word
+        # reached no prompt at all.
+        debuts = [c.start for c in session.chapters]
+        ecrans_de: dict[int, list] = {}
+        for e in session.ecrans:
+            if e.texte:
+                k = max(bisect.bisect_right(debuts, e.t) - 1, 0)
+                ecrans_de.setdefault(k, []).append(e)
 
         for i, chapter in enumerate(session.chapters, 1):
             # ⚠️ LES LOCUTEURS ENTRENT DANS L INVITE quand on les connait :
@@ -81,15 +92,16 @@ class Summarise:
             for s in session.segments:
                 if s.start < chapter.start or s.end > chapter.end:
                     continue
-                morceaux.append((s.start, "%s: %s" % (s.speaker, s.text)
+                # The NAMES given to the speakers, as in the note: « Speaker 2
+                # s engage a... » is what the summary said once they were named.
+                morceaux.append((s.start, "%s: %s" % (session.nom(s.speaker), s.text)
                                  if s.speaker else s.text))
             # What was ON THE SCREEN enters the prompt at its moment: the
             # numbers of a slide are rarely said aloud, and a summary without
             # them misses what the meeting looked at.
-            for e in session.ecrans:
-                if e.texte and chapter.start <= e.t < chapter.end:
-                    etiquette = words.get("screen", "Shared screen")
-                    morceaux.append((e.t, "[%s]\n%s" % (etiquette, e.texte)))
+            for e in ecrans_de.get(i - 1, []):
+                etiquette = words.get("screen", "Shared screen")
+                morceaux.append((e.t, "[%s]\n%s" % (etiquette, e.texte)))
             morceaux = [m for _, m in sorted(morceaux, key=lambda x: x[0])]
             text = "\n".join(morceaux).strip()
             if len(text.split()) < MIN_WORDS:
@@ -187,8 +199,11 @@ def _title_and_body(raw: str) -> tuple[str, str]:
             continue
         body.append(line.strip("*# ") if line.strip("*# ").isupper() else line)
     if not title:
-        title = next((x for x in lines if x), "").strip(" *#:-")[:70]
-        body = lines[1:]
+        # The first line that says something is the title -- and it is not
+        # repeated as the first line of the body when blank lines precede it.
+        k = next((n for n, x in enumerate(lines) if x), len(lines))
+        title = (lines[k] if k < len(lines) else "").strip(" *#:-")[:70]
+        body = lines[k + 1:]
     return title, "\n".join(body).strip()
 
 

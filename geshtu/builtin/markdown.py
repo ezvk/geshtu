@@ -150,7 +150,12 @@ def _retire_anciennes(session, ecrites, noms_actuels, report) -> None:
                 and ancien.is_dir():
             shutil.rmtree(ancien)
             report("old screens removed: %s" % ancien.name)
-    session.notes = list(ecrites)
+    # ⚠️ A NOTE KEPT IS STILL TRACKED. A rewrite without summary keeps the
+    # summary note on disk (above); forgetting it here meant that once the
+    # title -- and so the name -- changed, that stale summary was never
+    # removed. Kept: those still on disk under a current name.
+    gardees = [p for p in session.notes if p in noms_actuels and p.is_file()]
+    session.notes = list(dict.fromkeys([*gardees, *ecrites]))
 
 
 def _dossier_ecrans(note: pathlib.Path) -> pathlib.Path | None:
@@ -185,7 +190,28 @@ def emplacement(session, cfg) -> tuple[pathlib.Path, str]:
     # (2026-11-20). The accented letter becomes its base letter first.
     plat = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^A-Za-z0-9]+", "-", plat)[:60].strip("-").lower()
-    return out, "%s-%s" % (day, slug or "session")
+    base = "%s-%s" % (day, slug or "session")
+    # ⚠️ TWO MEETINGS OF ONE DAY CAN GET THE SAME TITLE (« Point hebdo »). The
+    # second one overwrote the notes of the first, and its MP3 -- the only copy
+    # of that audio once the WAV were cleared. A name already taken by ANOTHER
+    # session's note gets the start time, then a number. Still the same name
+    # for a given session every time it is asked: the mp3 sink and this one
+    # must agree, before and after a reprocess.
+    essai, n = base + "-" + time.strftime("%H%M", time.localtime(session.started)), 1
+    candidat = base
+    while _autre_seance(out, candidat, session.id):
+        candidat = essai if n == 1 else "%s-%d" % (essai, n)
+        n += 1
+    return out, candidat
+
+
+def _autre_seance(out: pathlib.Path, base: str, mien: str) -> bool:
+    """A note under this base name exists and belongs to another session."""
+    for fin in ("-transcription.md", "-resume.md"):
+        autre = _id_de(out / (base + fin))
+        if autre is not None and autre != mien:
+            return True
+    return False
 
 
 def _lien_audio(session, out: pathlib.Path) -> list[str]:

@@ -25,7 +25,7 @@ import threading
 import time
 import wave
 
-from geshtu import engines, models
+from geshtu import audio, engines, models
 # Kokoro's phonemisation codes and one voice per language: one table, in
 # lecture.py, shared with the read-aloud of the selection.
 from geshtu.lecture import KOKORO, _riff, _wav
@@ -63,10 +63,8 @@ def ecoute(wav: pathlib.Path, arret: threading.Event, seuil, rappel) -> None:
     debut = None
     while debut is None and not arret.is_set():
         try:
-            tete = wav.read_bytes()[:4096]
-            i = tete.find(b"data")
-            if i >= 0:
-                debut = i + 8
+            with wav.open("rb") as f:
+                debut = audio.debut_data(f)
         except OSError:
             pass
         time.sleep(0.2)
@@ -120,6 +118,7 @@ class Traducteur:
         self.src = None
         self.arret = threading.Event()
         self.a_dire: queue.Queue = queue.Queue()
+        self.joue: subprocess.Popen | None = None      # the pw-play speaking now
         self.seuil = SEUIL_VOIX
         self.baisse: tuple[int, float, str] | None = None   # (node, volume d'origine, application)
         self.contexte: list[tuple[str, str]] = []      # (phrase, traduction), les dernières
@@ -164,7 +163,11 @@ class Traducteur:
             # that very output, the capture would hear it and translate it
             # again, in a loop. An application stream is captured on its own
             # sink and does not hear Kokoro. Subtitles only, and said so.
-            self.voix = target.kind not in ("output",) and key != "default:output"
+            # ⚠️ NOR A MICROPHONE: it hears the speakers Kokoro plays on -- the
+            # same loop through the air. Only an application stream gets the
+            # voice (a headset would make the microphone safe; nothing here
+            # can tell one is worn).
+            self.voix = target.kind == "app"
             self.seuil = SEUIL_VOIX
             self.baisse = None
             # Lowered only for ONE stream (node:<id>); a whole application
@@ -175,17 +178,24 @@ class Traducteur:
             self.etat, self.source, self.cible = "running", entree, cible
             self.lignes = []
             self.contexte = []
-            self.arret.clear()
+            # ⚠️ A NEW EVENT, NEVER THE OLD ONE CLEARED. A stop then a quick
+            # start cleared the flag the previous listener was still holding,
+            # stuck in a Whisper call: it came back to life beside the new one,
+            # on the same capture file, and every phrase was translated twice.
+            # Each run keeps its own flag, set for good by its stop (as
+            # lecture.py and direct.py do).
+            arret = self.arret = threading.Event()
             self.a_dire = queue.Queue()
         # Outside our lock: _baisser() reports, and report() takes the daemon's.
         if a_baisser is not None:
             self._baisser(a_baisser)
-        threading.Thread(target=self._ecoute, args=(track.segments[0], entree, cible),
+        threading.Thread(target=self._ecoute, args=(track.segments[0], entree, cible, arret),
                          daemon=True).start()
         if self.voix:
-            threading.Thread(target=self._parle, daemon=True).start()
+            threading.Thread(target=self._parle, args=(arret, self.a_dire), daemon=True).start()
         self.state.report("live translation %s -> %s from %s%s" % (
-            entree, cible, target.label, "" if self.voix else " (subtitles only: system output)"))
+            entree, cible, target.label, "" if self.voix else
+            " (subtitles only: the capture would hear the voice)"))
         return {"ok": True, "voix": self.voix}
 
     def stop(self) -> dict:
@@ -195,10 +205,15 @@ class Traducteur:
             self.arret.set()
             session, src = self.session, self.src
             self.etat, self.session, self.src = "idle", None, None
+            joue, self.joue = self.joue, None
         try:
             src.stop(session)
         except Exception as exc:                       # noqa: BLE001
             self.state.report("stopping the capture: %s" % exc)
+        # ⚠️ THE PHRASE BEING SPOKEN STOPS TOO. Left to finish, it went on for
+        # up to twelve seconds over a source whose volume was already back up.
+        if joue is not None and joue.poll() is None:
+            joue.terminate()
         self.a_dire.put(None)
         self._remonter()
         # The capture grows at 32 kB/s in XDG_RUNTIME_DIR (RAM): drop it.
@@ -209,14 +224,16 @@ class Traducteur:
         return {"ok": True, "etat": "idle"}
 
     # -- the capture, read while it grows ---------------------------------
-    def _ecoute(self, wav: pathlib.Path, entree: str, cible: str) -> None:
-        ecoute(wav, self.arret, lambda: self.seuil,
-               lambda pcm, *_: self._phrase(pcm, entree, cible))
+    def _ecoute(self, wav: pathlib.Path, entree: str, cible: str,
+                arret: threading.Event) -> None:
+        ecoute(wav, arret, lambda: self.seuil,
+               lambda pcm, *_: self._phrase(pcm, entree, cible, arret))
 
-    def _phrase(self, pcm: bytes, entree: str, cible: str) -> None:
+    def _phrase(self, pcm: bytes, entree: str, cible: str,
+                arret: threading.Event) -> None:
         cfg = self.state.cfg
         clip = self.session.root / "phrase.wav" if self.session else None
-        if clip is None:
+        if clip is None or arret.is_set():
             return
         with wave.open(str(clip), "wb") as w:
             w.setnchannels(1)
@@ -229,7 +246,7 @@ class Traducteur:
         except Exception as exc:                       # noqa: BLE001
             self.state.report("translation: whisper failed: %s" % exc)
             return
-        if not texte or texte.lower() in FANTOMES:
+        if not texte or texte.lower() in FANTOMES or arret.is_set():
             return
         try:
             trad = self._traduit(texte, entree, cible)
@@ -239,9 +256,12 @@ class Traducteur:
         ligne = {"quand": time.strftime("%H:%M:%S"), "original": texte,
                  "traduction": trad, "delai": round(time.time() - t0, 1)}
         with self.lock:
+            # A phrase of a run already stopped: not on the next run's screen.
+            if arret.is_set():
+                return
             self.lignes.append(ligne)
-        if trad and self.voix:
-            self.a_dire.put(trad)
+            if trad and self.voix:
+                self.a_dire.put(trad)
 
     def _traduit(self, texte: str, entree: str, cible: str) -> str:
         cfg = self.state.cfg
@@ -291,20 +311,22 @@ class Traducteur:
                             temperature=0).strip()
 
     # -- the voice, one phrase after the other ----------------------------
-    def _parle(self) -> None:
+    def _parle(self, arret: threading.Event, a_dire: queue.Queue) -> None:
         cfg = self.state.cfg
         lang, voix = KOKORO[self.cible]
         voix = cfg.raw.get("lecture", {}).get("voix_" + self.cible) or voix
         n = 0
         while True:
-            trad = self.a_dire.get()
-            if trad is None or self.arret.is_set():
+            trad = a_dire.get()
+            if trad is None or arret.is_set():
                 return
             try:
                 fmt, data = _riff(engines.speak(cfg.engine("tts"), trad, voix, lang))
             except Exception as exc:                   # noqa: BLE001
                 self.state.report("translation: kokoro failed: %s" % exc)
                 continue
+            if arret.is_set():                         # stopped during the synthesis
+                return
             root = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "geshtu-traduction"
             f = root / ("voix-%d.wav" % (n % 2))
             n += 1
@@ -312,7 +334,20 @@ class Traducteur:
                 f.write_bytes(_wav(fmt, data))
             except OSError:
                 return
-            subprocess.run(["pw-play", str(f)], check=False)
+            try:
+                proc = subprocess.Popen(["pw-play", str(f)])
+            except OSError as exc:
+                self.state.report("translation: pw-play: %s" % exc)
+                return
+            with self.lock:
+                if arret.is_set():                     # stopped while starting it
+                    proc.terminate()
+                else:
+                    self.joue = proc
+            proc.wait()
+            with self.lock:
+                if self.joue is proc:
+                    self.joue = None
 
     # -- lower the source while Kokoro speaks over it ------------------------
     #
@@ -340,12 +375,18 @@ class Traducteur:
 
     def _reprise(self) -> None:
         f = self._fichier_baisse()
+        # ⚠️ THIS RUNS WHEN THE DAEMON STARTS: a file it cannot read must not
+        # stop the daemon from starting (« [] », « null », a truncated write).
+        # Nothing usable in it, nothing to restore: it goes.
         try:
             raw = json.loads(f.read_text())
-        except (OSError, ValueError):
+            node, v0 = int(raw[0]), float(raw[1])
+            app = str(raw[2]) if len(raw) > 2 else ""
+        except OSError:
             return
-        node, v0 = raw[0], raw[1]
-        app = raw[2] if len(raw) > 2 else ""
+        except (ValueError, TypeError, IndexError, KeyError):
+            f.unlink(missing_ok=True)
+            return
         self.state.report("translation: a previous daemon left %s lowered -- restoring %.2f"
                           % (app or "node %s" % node, v0))
         self._rendre(node, v0, app)

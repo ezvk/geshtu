@@ -43,6 +43,14 @@ import numpy as np
 FENETRE = 160000          # 10 s a 16 kHz, forme figee du modele
 PAS = 80000               # 5 s : recouvrement de moitie
 TRAME_EMB = 300           # 3 s de banc de filtres, forme figee pour le NPU
+# ⚠️ LES 300 PREMIERES TRAMES NE LISENT QUE LE DEBUT DE L EXTRAIT. Trames de
+# 25 ms tous les 10 ms, centrees (snip_edges = False) : la trame 299 finit a
+# l echantillon 48 120. Calculer le banc de filtres sur dix secondes pour en
+# garder trois coutait la conversion en liste de 160 000 flottants par
+# extrait. On coupe avant, avec une marge : chaque trame ne depend que de ses
+# propres echantillons (dither = 0), et le reflet de bord ne touche que les
+# dernieres trames, au-dela de la 300e. Meme resultat, verifie sur le banc.
+LIMITE_EMB = TRAME_EMB * 160 + 640
 MIN_ON = 0.3
 MIN_SIMULT = 0.3          # chevauchement minimal pour affirmer « deux personnes »
 MIN_OFF = 0.5
@@ -113,6 +121,7 @@ def empreinte(compile_emb, audio, intervalles):
     bout = np.concatenate(morceaux)
     if len(bout) < 16000:                                  # moins d une seconde
         return None
+    bout = bout[:LIMITE_EMB]
     feats = fbank(bout)
     if len(feats) == 0:
         return None
@@ -230,6 +239,26 @@ def regroupe(vecteurs, seuil, cible=None, interdits=()):
 
 
 
+def _interdits(contexte, pas_trame):
+    """Les paires d extraits qui parlent EN MEME TEMPS dans une fenetre.
+
+    ⚠️ CONTEXTE EST RANGE PAR FENETRE : les extraits sont produits fenetre
+    apres fenetre, et le filtrage garde l ordre. La boucle interne s arrete
+    donc a la premiere fenetre differente, au lieu de comparer chaque extrait
+    a tous les autres -- quadratique sur toute la reunion, pour ne garder que
+    des paires d une meme fenetre. Memes paires, dans le meme ordre.
+    """
+    interdits = []
+    for i in range(len(contexte)):
+        for j in range(i + 1, len(contexte)):
+            if contexte[j][0] != contexte[i][0]:
+                break
+            ensemble = float((contexte[i][1] & contexte[j][1]).sum()) * pas_trame
+            if ensemble >= MIN_SIMULT:
+                interdits.append((i, j))
+    return interdits
+
+
 def analyse(wav, modeles, seuil=0.9, device="NPU", locuteurs=None,
             trace=print):
     """Rend une liste de (debut, fin, numero de locuteur)."""
@@ -256,6 +285,8 @@ def analyse(wav, modeles, seuil=0.9, device="NPU", locuteurs=None,
     duree = len(audio) / 16000
     depart = time.time()
     fenetres = segmente(cseg, audio)
+    if not fenetres:                                       # un enregistrement vide
+        return []
     pas_trame = 10.0 / fenetres[0][1].shape[0]
 
     extraits = []
@@ -303,16 +334,9 @@ def analyse(wav, modeles, seuil=0.9, device="NPU", locuteurs=None,
     # 149 -- 37 % -- ne se chevauchent pas du tout. Les interdire toutes
     # faisait 9 locuteurs la ou il y en avait 4. Seule la simultanéité vraie
     # est une certitude : a un instant donne, deux voix sont deux personnes.
-    interdits = []
-    for i in range(len(contexte)):
-        for j in range(i + 1, len(contexte)):
-            if contexte[i][0] != contexte[j][0]:
-                continue
-            ensemble = float((contexte[i][1] & contexte[j][1]).sum()) * pas_trame
-            if ensemble >= MIN_SIMULT:
-                interdits.append((i, j))
     if not vecteurs:
         return []
+    interdits = _interdits(contexte, pas_trame)
     etiquette = regroupe(vecteurs, seuil, locuteurs, interdits)
     trouves = max(etiquette.values()) + 1
     trace("%d excerpts, %d speakers, %.1f s on %s"

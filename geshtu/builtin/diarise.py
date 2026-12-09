@@ -1,11 +1,12 @@
 """Who spoke when, and attaching that to what was said.
 
-Two models do the work and sherpa-onnx drives them: one cuts the audio into
-speech turns, the other gives each turn a voice print which is then
-clustered. This stage only runs the tool and folds the answer back into the
-transcript.
+Two models do the work: one cuts the audio into speech turns, the other gives
+each turn a voice print which is then clustered. diarisation.py runs them on
+the NPU through OpenVINO (the default); sherpa-onnx, on the CPU, is the
+fallback when that path is missing or fails. This stage runs one of them and
+folds the answer back into the transcript.
 
-⚠️ IT RUNS ON THE CPU, and that is not a preference. sherpa-onnx goes through
+⚠️ THE SHERPA FALLBACK RUNS ON THE CPU, and that was not a preference. sherpa-onnx goes through
 onnxruntime, whose nixpkgs build carries no OpenVINO provider: neither the
 NPU nor the GPU is reachable from it. An OpenVINO conversion of the same two
 models exists (FluidInference/speaker-diarization-ov) with FIXED input shapes
@@ -25,8 +26,10 @@ costs about 3 min 40.
 
 ⚠️ THE NUMBER OF SPEAKERS IS NOT KNOWN IN ADVANCE, so clustering is driven by
 a threshold rather than a count. Too low and one person becomes three; too
-high and a meeting collapses into one speaker. 0.8 is the upstream default
-and the place to start when attribution looks wrong.
+high and a meeting collapses into one speaker. ⚠️ ONE KEY, TWO DEFAULTS:
+[diarisation] threshold defaults to 0.9 for the OpenVINO path and to 0.5
+(sherpa's upstream default) for the fallback -- the two scales are not known
+to be the same, so a value set in the config is read by both.
 """
 from __future__ import annotations
 
@@ -53,10 +56,14 @@ class Diarise:
         models = os.environ.get("GESHTU_DIARISATION")
         moteur = opts.get("engine", "openvino")
 
-        tours = []
+        # ⚠️ NOTHING FOUND IS NOT A FAILURE. A silent recording gives no turn;
+        # that used to send it through sherpa as well, a CPU pass -- with the
+        # fan -- to find nothing again. Only an unavailable or failed OpenVINO
+        # path (None) falls back.
+        tours = None
         if moteur == "openvino" and models:
             tours = self._openvino(session, models, opts, report)
-        if not tours:
+        if tours is None:
             tours = self._sherpa(session, models, opts, report)
         if not tours:
             return
@@ -70,14 +77,15 @@ class Diarise:
     # ------------------------------------------------------------ backends
     def _openvino(self, session, models, opts, report):
         """⚠️ THE FAST ONE, AND ALSO THE QUIET ONE. 6.5 s against 128 s for the
-        CPU tool on a 30-minute meeting, with the fan untouched."""
+        CPU tool on a 30-minute meeting, with the fan untouched. None when it
+        cannot run or failed; [] when it ran and found nobody speaking."""
         if not os.path.exists(os.path.join(models, "segmentation.xml")):
-            return []
+            return None
         try:
             from geshtu import diarisation
         except ImportError as exc:
             report("openvino diarisation unavailable: %s" % exc)
-            return []
+            return None
         try:
             return diarisation.analyse(
                 session.mixed, models,
@@ -90,7 +98,7 @@ class Diarise:
             # agrement, la transcription est le produit. Perdre l une ne doit
             # pas coûter l autre.
             report("openvino diarisation failed (%s) -- trying the CPU tool" % exc)
-            return []
+            return None
 
     def _sherpa(self, session, models, opts, report):
         """Le temoin : l outil qui a servi de reference pendant le portage.
