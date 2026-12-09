@@ -160,6 +160,13 @@ def debut_data(f) -> int | None:
     search, which is what every reader here did before. A walk that reaches
     the end of the file with no `data` met is a header still being written:
     None, not the search -- it would find « data » in a LIST chunk.
+
+    ⚠️ KNOWN LIMIT, LEFT OPEN: a chunk whose header is written but whose body
+    is not yet complete also has a size past the end. From the bytes alone
+    that cannot be told from a broken size, so it still goes to the search --
+    and a half-written LIST holding « data » gives a wrong offset. Answering
+    None there instead would leave the live readers waiting for good on a
+    broken header. Whether pw-record ever writes a LIST was not checked.
     """
     fin = f.seek(0, 2)
     f.seek(0)
