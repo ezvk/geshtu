@@ -129,3 +129,22 @@ def test_a_partial_picture_is_removed(tmp_path, monkeypatch):
     c.stop()
     gardes = sorted(p.name for p in (tmp_path / "ecrans").iterdir())
     assert gardes == [pathlib.Path(session.ecrans[0]).name]
+
+
+def test_a_failing_save_does_not_look_the_window_up_every_second(tmp_path, monkeypatch):
+    # The thumbnail of that same window works: the window is not lost.
+    essais, recherches = [], []
+
+    def sauve(cmd):
+        essais.append(cmd)
+        return types.SimpleNamespace(returncode=1, stderr=b"No space left on device")
+    c, session, lignes = capture(tmp_path, monkeypatch, sauve)
+    c.raw = {"fenetre": "teams-for-linux"}
+    monkeypatch.setattr(ecran, "fenetre", lambda motif: recherches.append(motif) or "w1")
+    c.start()
+    for _ in range(500):
+        if len(essais) >= 40:
+            break
+        time.sleep(0.01)
+    c.stop()
+    assert len(essais) >= 40 and len(recherches) == 1
