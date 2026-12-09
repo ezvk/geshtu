@@ -113,8 +113,10 @@ def _models_add(args: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
-    except DemonInjoignable as exc:
-        print("no daemon -- %s ; start it with `geshtu daemon`" % exc)
+    except (DemonInjoignable, ValueError) as exc:
+        # On stderr, like the SystemExit it replaces.
+        print("daemon: %s -- start it with `geshtu daemon` if it is not running"
+              % exc, file=sys.stderr)
         return 2
 
 
@@ -122,15 +124,19 @@ def _main(argv: list[str] | None = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
     # None = let the daemon use the remembered choice (see State.language()).
     language = None
-    if "--lang" in args:
-        i = args.index("--lang")
-        language = args[i + 1] if len(args) > i + 1 else None
-        del args[i:i + 2]
     entree = None
-    if "--entree" in args:
-        i = args.index("--entree")
-        entree = args[i + 1] if len(args) > i + 1 else None
-        del args[i:i + 2]
+    for option in ("--lang", "--entree"):
+        if option in args:
+            i = args.index(option)
+            # Without its value the option used to vanish without a word.
+            if len(args) <= i + 1:
+                print("%s needs a value, e.g. %s en" % (option, option), file=sys.stderr)
+                return 1
+            if option == "--lang":
+                language = args[i + 1]
+            else:
+                entree = args[i + 1]
+            del args[i:i + 2]
     if args[:1] == ["entree"]:
         if len(args) > 1:
             r = call({"cmd": "set-entree", "langue_entree": args[1]})
@@ -169,8 +175,8 @@ def _main(argv: list[str] | None = None) -> int:
             return 1
         # A file is read by the daemon, whose working directory is not ours
         # (its home, under systemd): a relative path is made absolute here.
-        cibles = ["file:" + os.path.abspath(t[5:]) if t.startswith("file:") else t
-                  for t in rest]
+        cibles = ["file:" + os.path.abspath(os.path.expanduser(t[5:]))
+                  if t.startswith("file:") else t for t in rest]
         r = call({"cmd": "start", "targets": cibles, "language": language,
                   "entree": entree})
         print(r.get("error") or ("recording %s" % r.get("session")))

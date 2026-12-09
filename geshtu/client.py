@@ -23,6 +23,11 @@ class DemonInjoignable(OSError):
     """No daemon, a daemon that does not answer in time, or half an answer."""
 
 
+class DemonSansReponse(DemonInjoignable):
+    """Connected, but no answer within the caller's timeout: the request may
+    still be running on the daemon's side (a model server starting)."""
+
+
 def socket_path() -> pathlib.Path:
     base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
     return pathlib.Path(base) / "geshtu.sock"
@@ -39,7 +44,9 @@ def call(msg: dict, timeout: float | None = None) -> dict:
             s.connect(str(path))
             s.sendall((json.dumps(msg) + "\n").encode())
             ligne = s.makefile("rb").readline()
-    except OSError as exc:                     # TimeoutError is one
+    except TimeoutError as exc:
+        raise DemonSansReponse("no answer from %s within %s s" % (path, timeout)) from exc
+    except OSError as exc:
         raise DemonInjoignable("%s: %s" % (path, exc)) from exc
     if not ligne.endswith(b"\n"):
         raise DemonInjoignable("incomplete answer from %s" % path)

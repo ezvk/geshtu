@@ -36,6 +36,10 @@ def call(msg: dict, timeout: float = 30) -> dict:
     """
     try:
         return client.call(msg, timeout=timeout)
+    except client.DemonSansReponse:
+        # Not « unreachable »: the action may be running (a model loading).
+        return {"ok": False, "error": "pas de réponse du démon en %d s -- l'action "
+                "continue peut-être de son côté" % timeout}
     except (client.DemonInjoignable, ValueError) as exc:
         return {"ok": False, "error": "démon injoignable -- %s" % exc}
 
@@ -54,9 +58,10 @@ class Window(Gtk.ApplicationWindow):
         self.traduction_active = False
         self.en_vol = False
         self.recharge = False          # charge_traducteurs() is rebuilding the menu
+        self.langue_relue = False      # montre_langue() is setting the menu
         self.traducteurs_essai = 0.0
 
-        box =Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
             getattr(box, "set_margin_" + side)(14)
         self.set_child(box)
@@ -116,6 +121,10 @@ class Window(Gtk.ApplicationWindow):
         # One status for everything read at opening; a dead daemon gives
         # defaults here, and the first tick() says « injoignable ».
         debut = call({"cmd": "status"}, timeout=5)
+        # ⚠️ ONE FAILURE AT OPENING IS ENOUGH: with a frozen daemon, each of
+        # the reads below waited its own timeout on the GTK thread -- 125 s
+        # before the window appeared (measured). Defaults, and tick() says it.
+        self.demon_ok = debut.get("ok") is not False
         defaut = int(debut.get("locuteurs_defaut") or 0)
         self.locuteurs = Gtk.SpinButton.new_with_range(0, 12, 1)
         self.locuteurs.set_value(defaut)
@@ -152,7 +161,7 @@ class Window(Gtk.ApplicationWindow):
         self.entrees = ["fr", "en", "ru", "zh", "ja"]
         self.entree = Gtk.DropDown(model=Gtk.StringList.new(
             ["français", "anglais", "russe", "chinois", "japonais"]))
-        e = call({"cmd": "get-entree"}).get("langue_entree", "fr")
+        e = self.lis({"cmd": "get-entree"}).get("langue_entree", "fr")
         if e in self.entrees:
             self.entree.set_selected(self.entrees.index(e))
         self.entree.connect("notify::selected", self.set_entree)
@@ -161,7 +170,7 @@ class Window(Gtk.ApplicationWindow):
         self.lang = Gtk.DropDown(model=Gtk.StringList.new(["anglais", "français"]))
         # ⚠️ READ FROM THE DAEMON, WRITTEN BACK ON CHANGE: the drop-down used to
         # come up on "english" at every launch, whatever was chosen last time.
-        courante = call({"cmd": "get-language"}).get("language", "fr")
+        courante = self.lis({"cmd": "get-language"}).get("language", "fr")
         self.lang.set_selected(0 if courante == "en" else 1)
         self.lang.connect("notify::selected", self.set_language)
         row.append(self.lang)
@@ -169,7 +178,7 @@ class Window(Gtk.ApplicationWindow):
         self.cibles = ["fr", "en", "es", "it", "pt"]
         self.cible = Gtk.DropDown(model=Gtk.StringList.new(
             ["français", "anglais", "espagnol", "italien", "portugais"]))
-        c = call({"cmd": "get-cible"}).get("langue_cible", "fr")
+        c = self.lis({"cmd": "get-cible"}).get("langue_cible", "fr")
         if c in self.cibles:
             self.cible.set_selected(self.cibles.index(c))
         self.cible.connect("notify::selected", self.set_cible)
@@ -283,10 +292,16 @@ class Window(Gtk.ApplicationWindow):
         self.reload()
         GLib.timeout_add(1000, self.tick)
         GLib.timeout_add_seconds(5, self.auto_reload)
-        self.connect("notify::is-active",
-                     lambda *_: self.is_active() and self.auto_reload())
+        self.connect("notify::is-active", self.au_premier_plan)
 
     # ------------------------------------------------------------- helpers
+    def lis(self, msg: dict) -> dict:
+        """A read at opening or on refresh: 5 s, and nothing at all once the
+        daemon failed to answer `status` at opening."""
+        if not getattr(self, "demon_ok", True):
+            return {"ok": False}
+        return call(msg, timeout=5)
+
     def log(self, text: str) -> None:
         buf = self.view.get_buffer()
         buf.insert(buf.get_end_iter(), text.rstrip() + "\n")
@@ -337,6 +352,11 @@ class Window(Gtk.ApplicationWindow):
         return False
 
     def _menu(self, r) -> None:
+        # ⚠️ A FAILED `targets` IS NOT « NOTHING PLAYS »: read as an empty
+        # list, it marked the chosen source absent while it played -- every
+        # 5 s once the daemon froze. The menu stays as it was.
+        if r.get("ok") is False:
+            return
         # ⚠️ LE MICRO EST UNE LIGNE COMME LES AUTRES. Il a ete une case a
         # cocher separee ; ezvk : « checkbox also record my mic is useless as
         # your voice is reflected in main rendered/recorded stream ». Vrai
@@ -505,7 +525,33 @@ class Window(Gtk.ApplicationWindow):
         self.log(r.get("error") or ("recording %s" % r.get("session")))
         self.tick()
 
+    def au_premier_plan(self, *_args) -> None:
+        if self.is_active():
+            self.auto_reload()
+            self.relis_langue()
+
+    def relis_langue(self) -> None:
+        """⚠️ UNTIL `status` CARRIES THE LANGUAGES: the menu was read once at
+        opening, so after `geshtu lang en` in a terminal it still showed
+        « français » while Start went out in English. Read again whenever the
+        window comes back to the front, off the GTK thread."""
+        def work():
+            r = self.lis({"cmd": "get-language"})
+            GLib.idle_add(self.montre_langue, r.get("language"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def montre_langue(self, langue) -> bool:
+        if langue in ("en", "fr") and langue != self.lang_code():
+            self.langue_relue = True       # shown, not chosen: nothing to save
+            try:
+                self.lang.set_selected(0 if langue == "en" else 1)
+            finally:
+                self.langue_relue = False
+        return False
+
     def set_language(self, _drop, _param) -> None:
+        if self.langue_relue:
+            return
         r = call({"cmd": "set-language", "language": self.lang_code()})
         self.log(r.get("error") or ("summary in %s from now on" % r["language"]))
 
@@ -521,7 +567,7 @@ class Window(Gtk.ApplicationWindow):
         # was restarting got nothing and kept a lone "—" for good -- ezvk: « y a
         # pas le toggle translate ish / local ». apply() calls this again while
         # the list is still empty.
-        tr = call({"cmd": "get-traducteur"})
+        tr = self.lis({"cmd": "get-traducteur"})
         choix = tr.get("choix") or []
         if not choix:
             return
@@ -593,8 +639,12 @@ class Window(Gtk.ApplicationWindow):
     def on_resumer(self, _button) -> None:
         # The remembered language, asked now: `resumer` without one keeps the
         # session's, and the menu may be stale (changed from a terminal).
-        langue = call({"cmd": "get-language"}).get("language")
-        r = call({"cmd": "resumer", "language": langue})
+        lu = call({"cmd": "get-language"}, timeout=5)
+        if not lu.get("ok"):
+            # Without it `resumer` would quietly keep the session's language.
+            self.log(lu.get("error") or "langue du résumé illisible")
+            return
+        r = call({"cmd": "resumer", "language": lu.get("language")})
         self.log(r.get("error") or "résumé de %s en file" % r.get("session"))
         self.tick()
 
@@ -674,12 +724,17 @@ class Window(Gtk.ApplicationWindow):
                       self.traduire, self.lire, self.lire_sel, self.lire_stop):
                 w.set_sensitive(False)
             return False
+        self.demon_ok = True
         mode, self.action = etat_demon.depuis(r)
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))
         if mode == "recording":
-            self.state.set_text("recording %s   %s"
-                                % (r["recording"], hms(r.get("duration", 0))))
+            self.state.set_text("recording %s   %s%s"
+                                % (r["recording"], hms(r.get("duration", 0)),
+                                   # The watcher lost the stream: what is
+                                   # recorded now is silence (perdu.log).
+                                   "   ⚠ flux perdu : silence enregistré"
+                                   if r.get("source_perdue") else ""))
             self.button.set_label("Stop and transcribe")
             self.style("destructive-action")
         elif mode in ("dictating", "commanding"):
