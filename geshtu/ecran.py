@@ -209,11 +209,24 @@ class Capture:
                 continue
             t = time.time() - self.session.started
             image = self.dossier / ("e%03d-%s.jpg" % (len(self.session.ecrans), _hms(t)))
-            r = subprocess.run(self._grim("-t", "jpeg", "-q", "85", str(image)),
-                               capture_output=True)
-            if r.returncode == 0:
-                self.session.ecrans.append(_ecran(t, image))
-                self.report("screen kept at %s" % _hms(t))
+            # ⚠️ A FAILED SAVE LEAVES THE PICTURE PENDING. The detector has
+            # already taken it as its reference: without this, the slide was
+            # lost for good, and a grim that hung (no timeout) or could not
+            # start ended this thread without a word.
+            try:
+                r = subprocess.run(self._grim("-t", "jpeg", "-q", "85", str(image)),
+                                   capture_output=True, timeout=10)
+                ok = r.returncode == 0
+                err = r.stderr.decode(errors="replace").strip()
+            except (subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
+                ok, err = False, str(exc)
+            if not ok:
+                self.toplevel = ""
+                det.attente = True
+                self.report("screen save failed: %s" % (err or "grim"))
+                continue
+            self.session.ecrans.append(_ecran(t, image))
+            self.report("screen kept at %s" % _hms(t))
 
 
 def fenetre(motif: str) -> str:
@@ -227,9 +240,13 @@ def fenetre(motif: str) -> str:
     if r.returncode != 0:
         raise RuntimeError("lswt: %s" % r.stderr.strip()[:200])
     fenetres = json.loads(r.stdout).get("toplevels", [])
-    for f in fenetres:
-        if f.get("app-id") == motif:
+    # The exact app-id too may have several windows (a browser): the meeting's.
+    exactes = [f for f in fenetres if f.get("app-id") == motif]
+    for f in exactes:
+        if any(m in (f.get("title") or "").lower() for m in REUNIONS):
             return f.get("identifier", "")
+    if exactes:
+        return exactes[0].get("identifier", "")
     cle = _plat(motif)
     siennes = [f for f in fenetres
                if cle and (cle in _plat(f.get("app-id")) or _plat(f.get("app-id")) in cle)
