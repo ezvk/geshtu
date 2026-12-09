@@ -3,7 +3,7 @@ import pathlib
 import threading
 import types
 
-from geshtu import audio, config, daemon, engines
+from geshtu import audio, config, daemon, engines, models
 
 ASR = "http://127.0.0.1:18194/v3/audio/transcriptions"
 
@@ -44,3 +44,25 @@ def test_start_without_target_is_refused(tmp_path):
     assert st.start([], "fr") == {"ok": False, "error": "no target -- see `geshtu targets`"}
     assert st.session is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_two_recordings_in_one_minute_get_two_folders(tmp_path, monkeypatch):
+    st = etat(tmp_path)
+    st.traducteur = types.SimpleNamespace(status=lambda: {"etat": "idle"})
+    st.source_name = "pipewire"
+    piste = models.Track(kind="output", source="x")
+    src = types.SimpleNamespace(
+        targets=lambda: [types.SimpleNamespace(key="default:output", kind="output",
+                                               label="tout")],
+        start=lambda session, target, i: piste,
+        stop=lambda session: None)
+    st.sources = {"pipewire": src}
+    st.direct = types.SimpleNamespace(start=lambda *a: None)
+    st.ecran_actif = lambda: False
+    st.langue_entree = lambda: "fr"
+    monkeypatch.setattr(daemon.time, "strftime", lambda f, *a: "2026-12-09_10-00")
+    a = st.start(["default:output"], "fr")["session"]
+    st.session = None                       # stopped
+    b = st.start(["default:output"], "fr")["session"]
+    assert (a, b) == ("2026-12-09_10-00", "2026-12-09_10-00_2")
+    assert sorted(["2026-12-09_10-01", b, a]) == [a, b, "2026-12-09_10-01"]

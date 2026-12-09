@@ -553,8 +553,17 @@ class State:
             if self.session is not None:
                 return {"ok": False, "error": "already recording",
                         "session": self.session.id}
-            root = self.cfg.sessions / time.strftime("%Y-%m-%d_%H-%M")
-            root.mkdir(parents=True, exist_ok=True)
+            # ⚠️ ONE FOLDER PER RECORDING, never shared. Stamped to the
+            # minute, a wrong source stopped and restarted within it reused
+            # the folder and its session.json. The suffix keeps the order of
+            # the names the order of the recordings (13-47 < 13-47_2 < 13-48),
+            # which _derniere_transcrite relies on.
+            base = self.cfg.sessions / time.strftime("%Y-%m-%d_%H-%M")
+            root, n = base, 1
+            while root.exists():
+                n += 1
+                root = base.with_name("%s_%d" % (base.name, n))
+            root.mkdir(parents=True)
             session = models.Session(id=root.name, root=root, language=language,
                                      langue_entree=entree or self.langue_entree(),
                                      locuteurs=locuteurs or None)
