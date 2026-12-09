@@ -100,6 +100,8 @@ class Window(Gtk.ApplicationWindow):
         # le menu, il ne doit jamais le décider à sa place (voir reload()).
         self.choix: dict | None = None
         self.en_reload = False
+        self.lecture_sources = False
+        self.textes_menu: list[str] | None = None
         self.sources_menu.connect("notify::selected", self.on_source_choisie)
         src.append(self.sources_menu)
         box.append(src)
@@ -282,6 +284,9 @@ class Window(Gtk.ApplicationWindow):
 
         self.reload()
         GLib.timeout_add(1000, self.tick)
+        GLib.timeout_add_seconds(5, self.auto_reload)
+        self.connect("notify::is-active",
+                     lambda *_: self.is_active() and self.auto_reload())
 
     # ------------------------------------------------------------- helpers
     def log(self, text: str) -> None:
@@ -296,7 +301,31 @@ class Window(Gtk.ApplicationWindow):
         self.sous_titres.scroll_to_mark(self.fin_st, 0, False, 0, 0)
 
     def reload(self) -> None:
-        r = call({"cmd": "targets"})
+        """Re-read what can be recorded, off the GTK thread: `targets` asks
+        PipeWire (0.3 to 0.6 s on utu, 2026-12-09)."""
+        if self.lecture_sources:
+            return
+        self.lecture_sources = True
+
+        def work():
+            GLib.idle_add(self.menu, call({"cmd": "targets"}, timeout=10))
+        threading.Thread(target=work, daemon=True).start()
+
+    def auto_reload(self) -> bool:
+        # ⚠️ AN APPLICATION STREAM EXISTS ONLY WHILE IT PLAYS: a visio started
+        # after the window opened was never offered until ⟳. Re-read every
+        # 5 s and when the window comes back to the front -- never during a
+        # recording or a translation, whose source is locked anyway.
+        if not (self.recording or self.traduction_active):
+            self.reload()
+        return True
+
+    def menu(self, r) -> bool:
+        self.lecture_sources = False
+        self._menu(r)
+        return False
+
+    def _menu(self, r) -> None:
         # ⚠️ LE MICRO EST UNE LIGNE COMME LES AUTRES. Il a ete une case a
         # cocher separee ; ezvk : « checkbox also record my mic is useless as
         # your voice is reflected in main rendered/recorded stream ». Vrai
@@ -333,6 +362,10 @@ class Window(Gtk.ApplicationWindow):
                 textes.append(("%s — %s" % (t["label"], t["detail"] or t["label"]))[:90])
             else:
                 textes.append(("%s — %s" % (t["label"], t["detail"]))[:90])
+        # Nothing new: the menu is left alone, open or not.
+        if textes == self.textes_menu:
+            return
+        self.textes_menu = textes
         self.en_reload = True
         try:
             self.sources_menu.set_model(Gtk.StringList.new(
