@@ -54,10 +54,21 @@ class Detecteur:
         self.attente = True
         self.calme = 0
         self.histoire: dict[int, collections.deque] = {}
+        # The cell of each pixel and the size of each cell, for one picture
+        # size: worked out once, not three Counter updates per pixel.
+        self._dim: tuple[int, int] | None = None
+        self._carte: list[int] = []
+        self._taille: list[int] = []
 
-    def _cellule(self, i: int, w: int, h: int) -> int:
-        x, y = i % w, i // w
-        return (y * GRILLE[1] // h) * GRILLE[0] + (x * GRILLE[0] // w)
+    def _grille(self, w: int, h: int) -> None:
+        if self._dim == (w, h):
+            return
+        self._dim = (w, h)
+        self._carte = [(y * GRILLE[1] // h) * GRILLE[0] + (x * GRILLE[0] // w)
+                       for y in range(h) for x in range(w)]
+        self._taille = [0] * (GRILLE[0] * GRILLE[1])
+        for c in self._carte:
+            self._taille[c] += 1
 
     def voit(self, gris: bytes, w: int, h: int) -> bool:
         if self.prev is None or len(self.prev) != len(gris):
@@ -68,16 +79,14 @@ class Detecteur:
                              for c in range(GRILLE[0] * GRILLE[1])}
             return False
         p = self.r.pixel
-        bouge_cell = collections.Counter()
-        ecart_cell = collections.Counter()
-        taille = collections.Counter()
-        for i in range(len(gris)):
-            c = self._cellule(i, w, h)
-            taille[c] += 1
-            g = gris[i]
-            if abs(g - self.prev[i]) > p:
+        self._grille(w, h)
+        taille = self._taille
+        bouge_cell = [0] * len(taille)
+        ecart_cell = [0] * len(taille)
+        for c, g, a, b in zip(self._carte, gris, self.prev, self.ref):
+            if abs(g - a) > p:
                 bouge_cell[c] += 1
-            if abs(g - self.ref[i]) > p:
+            if abs(g - b) > p:
                 ecart_cell[c] += 1
         # ⚠️ ONLY A LOCAL MOVEMENT MAKES A CELL "VIVANT". A slide change moves
         # most cells at once, and a slide shown every 20 s would otherwise mark
@@ -88,15 +97,15 @@ class Detecteur:
         for c, hist in self.histoire.items():
             hist.append(local and c in bouges)
         vivants = {c for c, hist in self.histoire.items() if sum(hist) >= self.r.vivant}
-        regardes = sum(n for c, n in taille.items() if c not in vivants) or 1
-        bouge = sum(n for c, n in bouge_cell.items() if c not in vivants) / regardes
+        regardes = sum(n for c, n in enumerate(taille) if c not in vivants) or 1
+        bouge = sum(n for c, n in enumerate(bouge_cell) if c not in vivants) / regardes
         # ⚠️ A CHANGE IS JUDGED CELL BY CELL, not over the whole screen. A bullet
         # revealed on a slide, a scatter of small dots, a menu opening: a few
         # hundred pixels of a 14 000-pixel thumbnail, under any global share
         # that noise does not also cross -- and exactly the content the notes
         # need (measured: 4 of 29 slide states lost with a global 1 %).
         change = any(n > self.r.cellule * taille[c]
-                     for c, n in ecart_cell.items() if c not in vivants)
+                     for c, n in enumerate(ecart_cell) if c not in vivants)
         self.prev = gris
         if change:
             self.attente = True
@@ -113,13 +122,20 @@ def dans_video(video: pathlib.Path, dossier: pathlib.Path, reglages: Reglages,
                report=print) -> list[tuple[float, pathlib.Path]]:
     """The screens of a media file, as (seconds, picture) pairs."""
     w, h = 160, 90
-    brut = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(video), "-an", "-vf",
-         "fps=1,scale=%d:%d,format=gray" % (w, h), "-f", "rawvideo", "-"],
-        capture_output=True, check=True).stdout
-    det = Detecteur(reglages)
-    instants = [t for t in range(len(brut) // (w * h))
-                if det.voit(brut[t * w * h:(t + 1) * w * h], w, h)]
+    # One frame at a time from ffmpeg, not the whole film in memory
+    # (about 130 MB for 2 h 35).
+    cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-an", "-vf",
+           "fps=1,scale=%d:%d,format=gray" % (w, h), "-f", "rawvideo", "-"]
+    det, instants, t, n = Detecteur(reglages), [], 0, w * h
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        while len(img := proc.stdout.read(n)) == n:
+            if det.voit(img, w, h):
+                instants.append(t)
+            t += 1
+        proc.stdout.read()
+        err = proc.stderr.read()
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err)
     dossier.mkdir(parents=True, exist_ok=True)
     out = []
     for k, t in enumerate(instants):
@@ -307,8 +323,8 @@ def _vignette(cmd: list[str]) -> tuple[bytes, int, int]:
     if len(rgb) != w * h * 3:
         raise RuntimeError("truncated PPM picture: %d of %d bytes"
                            % (len(rgb), w * h * 3))
-    gris = bytes((rgb[i] * 299 + rgb[i + 1] * 587 + rgb[i + 2] * 114) // 1000
-                 for i in range(0, len(rgb), 3))
+    gris = bytes((r * 299 + g * 587 + b * 114) // 1000
+                 for r, g, b in zip(rgb[0::3], rgb[1::3], rgb[2::3]))
     return gris, w, h
 
 
