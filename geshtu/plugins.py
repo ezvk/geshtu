@@ -118,7 +118,8 @@ BUILTIN = {
                       "chapter": ("geshtu.builtin.chapters", "Chaptering"),
                       "summarise": ("geshtu.builtin.summary", "Summarise"),
                       "ecrans": ("geshtu.builtin.ecrans", "Ecrans")},
-    "geshtu.sinks": {"markdown": ("geshtu.builtin.markdown", "MarkdownSink")},
+    "geshtu.sinks": {"markdown": ("geshtu.builtin.markdown", "MarkdownSink"),
+                     "mp3": ("geshtu.builtin.mp3", "Mp3Sink")},
 }
 
 

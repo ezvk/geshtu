@@ -204,10 +204,14 @@ class Serveur:
             (self.dossier / "cache").mkdir(exist_ok=True)
             args += ["--cache_dir", str(self.dossier / "cache")]
         args += shlex.split(self.options)
-        journal = open(self.dossier / "ovms.log", "w")
-        self.proc = subprocess.Popen(args, cwd=self.dossier, stdout=journal,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-        journal.close()
+        # The previous run's log is kept one generation: when a server dies,
+        # its restart must not erase why.
+        log = self.dossier / "ovms.log"
+        if log.exists():
+            log.replace(self.dossier / "ovms.log.1")
+        with open(log, "w") as journal:
+            self.proc = subprocess.Popen(args, cwd=self.dossier, stdout=journal,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
         self.report("server %s: started (pid %d, :%d)" % (self.nom, self.proc.pid, self.port))
 
     def arrete(self, pourquoi: str = "") -> bool:

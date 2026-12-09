@@ -239,11 +239,10 @@ def chat(engine, prompt: str, system: str = "", max_tokens: int = 1100,
     # this raises by default, and the caller decides whether a cut answer is
     # better than none. It is NOT the caller's job to guess: the flag makes
     # the choice visible at the call site.
-    texte = (choice.get("message") or {}).get("content", "").strip()
-    if choice.get("finish_reason") == "length":
-        if not allow_truncated:
-            raise RuntimeError("answer truncated (max_tokens=%d)" % max_tokens)
-        return texte
+    # `or ""`: a server may send "content": null (a refusal, a tool call).
+    texte = ((choice.get("message") or {}).get("content") or "").strip()
+    if choice.get("finish_reason") == "length" and not allow_truncated:
+        raise RuntimeError("answer truncated (max_tokens=%d)" % max_tokens)
     return texte
 
 

@@ -454,7 +454,12 @@ class State:
             commandes.dire("Rien entendu")
             return {"ok": True, "started": False, "text": ""}
         commandes.presse_papier(texte)
-        ok = subprocess.run(["wtype", texte]).returncode == 0
+        # « -- »: a dictation that starts with « - » is text, not an option
+        # (wtype(1): `wtype [OPTION_OR_TEXT]... -- [TEXT]...`).
+        try:
+            ok = subprocess.run(["wtype", "--", texte], timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
         if ok:
             commandes.dire("Dicté", texte[:70])
             self.report("dictée : tapé (%d mots)" % len(texte.split()))
@@ -721,7 +726,12 @@ class State:
         out = []
         for d in sorted(self.cfg.sessions.iterdir()):
             if (d / "session.json").is_file():
-                raw = json.loads((d / "session.json").read_text())
+                # One unreadable session (cut mid-write) must not hide the others.
+                try:
+                    raw = json.loads((d / "session.json").read_text())
+                    raw["id"]
+                except (OSError, ValueError, KeyError):
+                    continue
                 out.append({"id": raw["id"], "title": raw.get("title", ""),
                             "segments": len(raw.get("segments", [])),
                             "chapters": len(raw.get("chapters", []))})
@@ -799,8 +809,11 @@ class State:
             return None
         for d in sorted(self.cfg.sessions.iterdir(), reverse=True):
             f = d / "session.json"
-            if f.is_file() and json.loads(f.read_text()).get("segments"):
-                return d
+            try:
+                if f.is_file() and json.loads(f.read_text()).get("segments"):
+                    return d
+            except (OSError, ValueError, AttributeError):
+                continue
         return None
 
 
