@@ -46,6 +46,7 @@ def test_stopped_reading_leaves_no_thread_and_no_file(tmp_path, monkeypatch):
     st = types.SimpleNamespace(
         cfg=types.SimpleNamespace(raw={}, engine=lambda n: types.SimpleNamespace(endpoint="e", model="m")),
         report=lambda *a: None)
+    st.active = lambda: st.cfg
     lecteur = lecture.Lecteur(st)
     joues = []
 
@@ -89,6 +90,7 @@ def test_stop_during_the_synthesis_ends_the_reading(tmp_path, monkeypatch):
     st = types.SimpleNamespace(
         cfg=types.SimpleNamespace(raw={}, engine=lambda n: types.SimpleNamespace(endpoint="e", model="m")),
         report=lambda *a: None, language=lambda: "fr")
+    st.active = lambda: st.cfg
     lecteur = lecture.Lecteur(st)
     joues = []
 

@@ -244,7 +244,6 @@ class Traducteur:
 
     def _phrase(self, pcm: bytes, entree: str, cible: str,
                 arret: threading.Event) -> None:
-        cfg = self.state.cfg
         clip = self.session.root / "phrase.wav" if self.session else None
         if clip is None or arret.is_set():
             return
@@ -255,7 +254,7 @@ class Traducteur:
             w.writeframes(pcm)
         t0 = time.time()
         try:
-            texte = engines.transcribe(cfg.engine("asr"), clip, entree).strip()
+            texte = engines.transcribe(self.state.active().engine("asr"), clip, entree).strip()
         except Exception as exc:                       # noqa: BLE001
             self.state.report("translation: whisper failed: %s" % exc)
             return
@@ -278,7 +277,9 @@ class Traducteur:
 
     def _traduit(self, texte: str, entree: str, cible: str) -> str:
         cfg = self.state.cfg
-        eng = cfg.engine("llm")
+        # ⚠️ ENGINES FROM active(), NOT cfg: a model chosen while the daemon runs
+        # (set-model) was ignored here -- same defect as the daemon's own A5.
+        eng = self.state.active().engine("llm")
         choix = cfg.traducteur(self.state.traducteur_choisi())
         if choix:
             eng = choix
@@ -334,7 +335,7 @@ class Traducteur:
             if trad is None or arret.is_set():
                 return
             try:
-                fmt, data = _riff(engines.speak(cfg.engine("tts"), trad, voix, lang))
+                fmt, data = _riff(engines.speak(self.state.active().engine("tts"), trad, voix, lang))
             except Exception as exc:                   # noqa: BLE001
                 self.state.report("translation: kokoro failed: %s" % exc)
                 continue

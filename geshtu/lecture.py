@@ -298,7 +298,7 @@ class Lecteur:
         model. A reprocessed summary, or another voice, must not replay old audio."""
         if not cible.get("cache"):
             return None
-        eng = self.state.cfg.engine("tts")
+        eng = self.state.active().engine("tts")
         cle = hashlib.sha256("\0".join(
             [cible["texte"], voix, lang, eng.endpoint, eng.model]).encode()).hexdigest()[:16]
         return cible["root"] / ("resume-%s.wav" % cle)
@@ -321,7 +321,7 @@ class Lecteur:
             passages = _dossier_passages()
             self.state.report("reading aloud %s: %d passages (%s, %s)"
                               % (cible["id"], len(parts), voix, lang))
-            eng = self.state.cfg.engine("tts")
+            eng = self.state.active().engine("tts")
             file: queue.Queue = queue.Queue(maxsize=2)
 
             # ⚠️ NEVER BLOCKED FOR GOOD ON A FULL QUEUE. Once a reading is

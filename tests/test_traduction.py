@@ -29,8 +29,8 @@ class Source:
 def etat(journal):
     src = Source()
     cfg = types.SimpleNamespace(raw={"traduction": {"attenuation_db": 0}})
-    return types.SimpleNamespace(cfg=cfg, session=None, report=journal.append,
-                                 source=lambda: src), src
+    return types.SimpleNamespace(cfg=cfg, active=lambda: cfg, session=None,
+                                 report=journal.append, source=lambda: src), src
 
 
 @pytest.fixture
