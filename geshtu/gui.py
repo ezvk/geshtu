@@ -453,8 +453,10 @@ class Window(Gtk.ApplicationWindow):
         if key is None:
             self.log("pick a source")
             return
+        # ⚠️ NO LANGUAGE SENT: the daemon applies the remembered one, which the
+        # menu writes on change. Sending the menu's value again imposed a stale
+        # one after `geshtu lang en` in a terminal.
         r = call({"cmd": "start", "targets": [key],
-                  "language": self.lang_code(),
                   "locuteurs": int(self.locuteurs.get_value()) or None})
         self.log(r.get("error") or ("recording %s" % r.get("session")))
         self.tick()
@@ -545,7 +547,10 @@ class Window(Gtk.ApplicationWindow):
         self.tick()
 
     def on_resumer(self, _button) -> None:
-        r = call({"cmd": "resumer", "language": self.lang_code()})
+        # The remembered language, asked now: `resumer` without one keeps the
+        # session's, and the menu may be stale (changed from a terminal).
+        langue = call({"cmd": "get-language"}).get("language")
+        r = call({"cmd": "resumer", "language": langue})
         self.log(r.get("error") or "résumé de %s en file" % r.get("session"))
         self.tick()
 
@@ -572,7 +577,6 @@ class Window(Gtk.ApplicationWindow):
             if not path:
                 return
             r = call({"cmd": "start", "targets": ["file:" + path],
-                      "language": self.lang_code(),
                       "locuteurs": int(self.locuteurs.get_value()) or None})
             if not r.get("ok"):
                 self.log(r.get("error", "could not open it"))
