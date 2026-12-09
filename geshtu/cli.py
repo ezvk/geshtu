@@ -113,8 +113,10 @@ def _models_add(args: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
-    except DemonInjoignable as exc:
-        print("no daemon -- %s ; start it with `geshtu daemon`" % exc)
+    except (DemonInjoignable, ValueError) as exc:
+        # On stderr, like the SystemExit it replaces.
+        print("daemon: %s -- start it with `geshtu daemon` if it is not running"
+              % exc, file=sys.stderr)
         return 2
 
 

@@ -9,7 +9,6 @@ import pytest
 
 from geshtu import cli
 from geshtu import client
-from geshtu import etat
 
 
 @pytest.fixture
@@ -44,8 +43,7 @@ def test_no_answer_is_not_idle(demon):
     # The daemon closes without a word: this used to be {} -> « idle ».
     demon(lambda c: None)
     with pytest.raises(client.DemonInjoignable):
-        r = cli.call({"cmd": "status"})
-        assert etat.depuis(r)[0] != "idle"
+        cli.call({"cmd": "status"})
 
 
 def test_half_an_answer(demon):
@@ -57,18 +55,26 @@ def test_half_an_answer(demon):
 def test_a_stuck_daemon_times_out(demon):
     demon(lambda c: time.sleep(3))
     t = time.monotonic()
-    with pytest.raises(client.DemonInjoignable):
+    with pytest.raises(client.DemonSansReponse):
         client.call({"cmd": "status"}, timeout=0.3)
     assert time.monotonic() - t < 2
 
 
 def test_no_daemon(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    with pytest.raises(client.DemonInjoignable):
+    with pytest.raises(client.DemonInjoignable) as exc:
         client.call({"cmd": "status"})
-    # The CLI says so and exits non-zero; no SystemExit from deep inside.
+    # Refused at once: not to be read as « maybe still running ».
+    assert not isinstance(exc.value, client.DemonSansReponse)
+    # The CLI says so on stderr and exits non-zero; no SystemExit from deep inside.
     assert cli.main(["status"]) == 2
-    assert "no daemon" in capsys.readouterr().out
+    assert "geshtu daemon" in capsys.readouterr().err
+
+
+def test_a_garbled_answer_is_an_exit_not_a_traceback(demon, capsys):
+    demon(lambda c: c.sendall(b"pas du json\n"))
+    assert cli.main(["status"]) == 2
+    assert "geshtu daemon" in capsys.readouterr().err
 
 
 def test_clients_do_not_load_the_daemon():

@@ -36,6 +36,10 @@ def call(msg: dict, timeout: float = 30) -> dict:
     """
     try:
         return client.call(msg, timeout=timeout)
+    except client.DemonSansReponse:
+        # Not « unreachable »: the action may be running (a model loading).
+        return {"ok": False, "error": "pas de réponse du démon en %d s -- l'action "
+                "continue peut-être de son côté" % timeout}
     except (client.DemonInjoignable, ValueError) as exc:
         return {"ok": False, "error": "démon injoignable -- %s" % exc}
 
@@ -56,7 +60,7 @@ class Window(Gtk.ApplicationWindow):
         self.recharge = False          # charge_traducteurs() is rebuilding the menu
         self.traducteurs_essai = 0.0
 
-        box =Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
             getattr(box, "set_margin_" + side)(14)
         self.set_child(box)
@@ -116,6 +120,10 @@ class Window(Gtk.ApplicationWindow):
         # One status for everything read at opening; a dead daemon gives
         # defaults here, and the first tick() says « injoignable ».
         debut = call({"cmd": "status"}, timeout=5)
+        # ⚠️ ONE FAILURE AT OPENING IS ENOUGH: with a frozen daemon, each of
+        # the reads below waited its own timeout on the GTK thread -- 125 s
+        # before the window appeared (measured). Defaults, and tick() says it.
+        self.demon_ok = debut.get("ok") is not False
         defaut = int(debut.get("locuteurs_defaut") or 0)
         self.locuteurs = Gtk.SpinButton.new_with_range(0, 12, 1)
         self.locuteurs.set_value(defaut)
@@ -152,7 +160,7 @@ class Window(Gtk.ApplicationWindow):
         self.entrees = ["fr", "en", "ru", "zh", "ja"]
         self.entree = Gtk.DropDown(model=Gtk.StringList.new(
             ["français", "anglais", "russe", "chinois", "japonais"]))
-        e = call({"cmd": "get-entree"}).get("langue_entree", "fr")
+        e = self.lis({"cmd": "get-entree"}).get("langue_entree", "fr")
         if e in self.entrees:
             self.entree.set_selected(self.entrees.index(e))
         self.entree.connect("notify::selected", self.set_entree)
@@ -161,7 +169,7 @@ class Window(Gtk.ApplicationWindow):
         self.lang = Gtk.DropDown(model=Gtk.StringList.new(["anglais", "français"]))
         # ⚠️ READ FROM THE DAEMON, WRITTEN BACK ON CHANGE: the drop-down used to
         # come up on "english" at every launch, whatever was chosen last time.
-        courante = call({"cmd": "get-language"}).get("language", "fr")
+        courante = self.lis({"cmd": "get-language"}).get("language", "fr")
         self.lang.set_selected(0 if courante == "en" else 1)
         self.lang.connect("notify::selected", self.set_language)
         row.append(self.lang)
@@ -169,7 +177,7 @@ class Window(Gtk.ApplicationWindow):
         self.cibles = ["fr", "en", "es", "it", "pt"]
         self.cible = Gtk.DropDown(model=Gtk.StringList.new(
             ["français", "anglais", "espagnol", "italien", "portugais"]))
-        c = call({"cmd": "get-cible"}).get("langue_cible", "fr")
+        c = self.lis({"cmd": "get-cible"}).get("langue_cible", "fr")
         if c in self.cibles:
             self.cible.set_selected(self.cibles.index(c))
         self.cible.connect("notify::selected", self.set_cible)
@@ -287,6 +295,13 @@ class Window(Gtk.ApplicationWindow):
                      lambda *_: self.is_active() and self.auto_reload())
 
     # ------------------------------------------------------------- helpers
+    def lis(self, msg: dict) -> dict:
+        """A read at opening or on refresh: 5 s, and nothing at all once the
+        daemon failed to answer `status` at opening."""
+        if not getattr(self, "demon_ok", True):
+            return {"ok": False}
+        return call(msg, timeout=5)
+
     def log(self, text: str) -> None:
         buf = self.view.get_buffer()
         buf.insert(buf.get_end_iter(), text.rstrip() + "\n")
@@ -521,7 +536,7 @@ class Window(Gtk.ApplicationWindow):
         # was restarting got nothing and kept a lone "—" for good -- ezvk: « y a
         # pas le toggle translate ish / local ». apply() calls this again while
         # the list is still empty.
-        tr = call({"cmd": "get-traducteur"})
+        tr = self.lis({"cmd": "get-traducteur"})
         choix = tr.get("choix") or []
         if not choix:
             return
@@ -674,6 +689,7 @@ class Window(Gtk.ApplicationWindow):
                       self.traduire, self.lire, self.lire_sel, self.lire_stop):
                 w.set_sensitive(False)
             return False
+        self.demon_ok = True
         mode, self.action = etat_demon.depuis(r)
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))
