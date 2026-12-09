@@ -150,7 +150,12 @@ def _retire_anciennes(session, ecrites, noms_actuels, report) -> None:
                 and ancien.is_dir():
             shutil.rmtree(ancien)
             report("old screens removed: %s" % ancien.name)
-    session.notes = list(ecrites)
+    # ⚠️ A NOTE KEPT IS STILL TRACKED. A rewrite without summary keeps the
+    # summary note on disk (above); forgetting it here meant that once the
+    # title -- and so the name -- changed, that stale summary was never
+    # removed. Kept: those still on disk under a current name.
+    gardees = [p for p in session.notes if p in noms_actuels and p.is_file()]
+    session.notes = list(dict.fromkeys([*gardees, *ecrites]))
 
 
 def _dossier_ecrans(note: pathlib.Path) -> pathlib.Path | None:
