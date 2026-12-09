@@ -554,7 +554,7 @@ class Window(Gtk.ApplicationWindow):
             if not r.get("ok"):
                 self.log(r.get("error", "traduction impossible"))
             elif not r.get("voix"):
-                self.log("sortie système : sous-titres seulement (la voix se "
+                self.log("sortie système ou micro : sous-titres seulement (la voix se "
                          "retraduirait elle-même en boucle)")
         self.tick()
 
