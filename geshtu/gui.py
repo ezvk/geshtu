@@ -699,8 +699,12 @@ class Window(Gtk.ApplicationWindow):
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))
         if mode == "recording":
-            self.state.set_text("recording %s   %s"
-                                % (r["recording"], hms(r.get("duration", 0))))
+            self.state.set_text("recording %s   %s%s"
+                                % (r["recording"], hms(r.get("duration", 0)),
+                                   # The watcher lost the stream: what is
+                                   # recorded now is silence (perdu.log).
+                                   "   ⚠ flux perdu : silence enregistré"
+                                   if r.get("source_perdue") else ""))
             self.button.set_label("Stop and transcribe")
             self.style("destructive-action")
         elif mode in ("dictating", "commanding"):
