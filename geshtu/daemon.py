@@ -71,6 +71,10 @@ class State:
         # abandon frees the window: the run goes on until its next progress
         # line. `noms` and `resumer` ask this one -- the window asks `busy`.
         self.travail = ""
+        # Sessions whose last run did not finish (abandoned, or a stage
+        # failed): their segments may be PARTIAL -- asr.py appends slice by
+        # slice and both paths save what is there. See noms().
+        self.incomplets: set[str] = set()
         # Raised by `abandon` (pipeline.Abandon): the run in progress stops at
         # its next progress line. Cleared when the next run starts.
         self.annule = threading.Event()
@@ -333,10 +337,11 @@ class State:
                 # while the window said idle.
                 self.annule.clear()
                 self.busy = self.travail = session.id
+            fini = False
             try:
                 self._verifier_modeles()
-                pipeline.process(session, self.active(), self.report, etapes,
-                                 annule=self.annule)
+                fini = pipeline.process(session, self.active(), self.report, etapes,
+                                        annule=self.annule)
             # ⚠️ BaseException: Config.engine() raises SystemExit for an
             # undeclared engine, which went through `except Exception`, killed
             # this thread and left a daemon that answered every command and
@@ -346,6 +351,7 @@ class State:
             finally:
                 with self.lock:
                     self.busy = self.travail = ""
+                    (self.incomplets.discard if fini else self.incomplets.add)(session.id)
 
     # -- commands -------------------------------------------------------
     def source(self):
@@ -678,7 +684,12 @@ class State:
         with self.lock:
             en_cours = self.session is not None
             session = self.session or self.derniere
-            occupe = session is not None and self.travail == session.id
+            # ⚠️ ANY QUEUED JOB TOO, as for resumer: a `reprocess` loads a NEW
+            # object from disk, and the sinks queued here with the old one
+            # would then rewrite the note over the reprocessed one.
+            occupe = session is not None and (self.travail == session.id
+                                              or not self.jobs.empty())
+            incomplet = session is not None and session.id in self.incomplets
         if en_cours:
             self.direct.nommer(propres)
             return {"ok": True, "session": session.id, "noms": propres, "direct": True}
@@ -688,6 +699,13 @@ class State:
             return {"ok": False, "error": "the note is still being written -- name it when it is done"}
         session.noms = propres
         session.save()
+        if incomplet:
+            # ⚠️ NO SINKS ON A PARTIAL TRANSCRIPT: `mp3` would delete the WAVs
+            # that the abandon (or the failure) promised to keep. The names
+            # are saved; reprocess writes the note with them.
+            self.report("names kept for %s; its last run did not finish -- "
+                        "`geshtu reprocess %s` writes the note" % (session.id, session.id))
+            return {"ok": True, "session": session.id, "noms": propres, "queued": False}
         if session.segments:
             # ⚠️ THROUGH THE QUEUE, never from this socket thread: the worker
             # may still hold this very session (an abandoned run not yet
