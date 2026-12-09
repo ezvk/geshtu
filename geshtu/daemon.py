@@ -98,10 +98,7 @@ class State:
         return self.cfg.sessions / "engines.json"
 
     def _load_models(self) -> dict:
-        try:
-            return json.loads(self._models_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        return _lis(self._models_path())
 
     # ⚠️ AND WHICH SERVER, chosen the same way. ezvk, 2026-10-04 : « il faut
     # que je puisse saisir l'adresse du llm, comme ça je peux utiliser le
@@ -111,10 +108,7 @@ class State:
         return self.cfg.sessions / "endpoints.json"
 
     def _load_endpoints(self) -> dict:
-        try:
-            return json.loads(self._endpoints_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        return _lis(self._endpoints_path())
 
     def set_endpoint(self, engine: str, saisie: str) -> dict:
         if engine not in self.cfg.engines:
@@ -136,22 +130,21 @@ class State:
         if "/v3/" in url and dispo and all(m["state"] == "listed" for m in dispo):
             return {"ok": False, "error": "%s is not OVMS and has no /v3 routes -- "
                     "type its address with /v1, e.g. %s/v1" % (saisie.strip(), saisie.strip())}
-        if url == configured:
-            self.endpoints.pop(engine, None)
-        else:
-            self.endpoints[engine] = url
-        # The model chosen for the old server rarely exists on the new one
-        # (« general » is a LiteLLM role, Jan names its GGUF). Take the first
-        # it serves rather than keep a name that will 404.
         note = ""
-        current = self.active().engines[engine].model
-        if offered and current not in offered:
-            self.models[engine] = offered[0]
-            self._models_path().parent.mkdir(parents=True, exist_ok=True)
-            self._models_path().write_text(json.dumps(self.models, indent=2))
-            note = " (model -> %s)" % offered[0]
-        self._endpoints_path().parent.mkdir(parents=True, exist_ok=True)
-        self._endpoints_path().write_text(json.dumps(self.endpoints, indent=2))
+        with self.lock:                     # see _retiens()
+            if url == configured:
+                self.endpoints.pop(engine, None)
+            else:
+                self.endpoints[engine] = url
+            # The model chosen for the old server rarely exists on the new one
+            # (« general » is a LiteLLM role, Jan names its GGUF). Take the first
+            # it serves rather than keep a name that will 404.
+            current = self.active().engines[engine].model
+            if offered and current not in offered:
+                self.models[engine] = offered[0]
+                _ecris(self._models_path(), self.models)
+                note = " (model -> %s)" % offered[0]
+            _ecris(self._endpoints_path(), self.endpoints)
         self.report("engine %s at %s%s" % (engine, url, note))
         return {"ok": True, "engine": engine, "endpoint": url,
                 "model": self.active().engines[engine].model}
@@ -170,10 +163,15 @@ class State:
         return self.cfg.sessions / "preferences.json"
 
     def _load_prefs(self) -> dict:
-        try:
-            return json.loads(self._prefs_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        return _lis(self._prefs_path())
+
+    def _retiens(self, cle: str, valeur) -> None:
+        """⚠️ UNDER THE LOCK: the worker (_verifier_modeles) and the socket
+        threads change these maps at the same time; two writers interleaving
+        could write back a choice the other had just replaced."""
+        with self.lock:
+            self.prefs[cle] = valeur
+            _ecris(self._prefs_path(), self.prefs)
 
     def language(self) -> str:
         return (self.prefs.get("language")
@@ -184,9 +182,7 @@ class State:
         if language not in PROMPTS:
             return {"ok": False, "error": "no summary prompts for %r (have: %s)"
                     % (language, ", ".join(sorted(PROMPTS)))}
-        self.prefs["language"] = language
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("language", language)
         self.report("summary language -> %s" % language)
         return {"ok": True, "language": language}
 
@@ -199,9 +195,7 @@ class State:
         # Whisper takes ISO 639-1 codes; anything else fails at the first slice.
         if not re.fullmatch(r"[a-z]{2}", langue or ""):
             return {"ok": False, "error": "a two-letter language code, e.g. fr or en"}
-        self.prefs["langue_entree"] = langue
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("langue_entree", langue)
         self.report("spoken language -> %s" % langue)
         return {"ok": True, "langue_entree": langue}
 
@@ -220,9 +214,7 @@ class State:
         if nom not in self.traducteurs():
             return {"ok": False, "error": "no translator %r (have: %s)"
                     % (nom, ", ".join(self.traducteurs()))}
-        self.prefs["traducteur"] = nom
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("traducteur", nom)
         self.report("translator -> %s" % nom)
         return {"ok": True, "traducteur": nom}
 
@@ -240,9 +232,7 @@ class State:
     def set_ecran(self, actif) -> dict:
         if not isinstance(actif, bool):
             return {"ok": False, "error": "actif must be true or false"}
-        self.prefs["ecran"] = actif
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("ecran", actif)
         self.report("screen capture -> %s (next recording)" % ("on" if actif else "off"))
         return {"ok": True, "ecran": actif}
 
@@ -254,9 +244,7 @@ class State:
         if langue not in traduction.KOKORO:
             return {"ok": False, "error": "no Kokoro voice for %r (have: %s)"
                     % (langue, ", ".join(traduction.KOKORO))}
-        self.prefs["langue_cible"] = langue
-        self._prefs_path().parent.mkdir(parents=True, exist_ok=True)
-        self._prefs_path().write_text(json.dumps(self.prefs, indent=2))
+        self._retiens("langue_cible", langue)
         self.report("translate into -> %s" % langue)
         return {"ok": True, "langue_cible": langue}
 
@@ -275,9 +263,9 @@ class State:
             return {"ok": False,
                     "error": "%r does not serve %r (it has: %s)"
                              % (engine, model, ", ".join(offered) or "nothing")}
-        self.models[engine] = model
-        self._models_path().parent.mkdir(parents=True, exist_ok=True)
-        self._models_path().write_text(json.dumps(self.models, indent=2))
+        with self.lock:                     # see _retiens()
+            self.models[engine] = model
+            _ecris(self._models_path(), self.models)
         self.report("engine %s -> %s" % (engine, model))
         return {"ok": True, "engine": engine, "model": model}
 
@@ -293,8 +281,9 @@ class State:
         configured one takes over, and the log says so. An unreachable server
         proves nothing about the name, so the choice is then left alone.
         """
-        changed = False
-        for name, chosen in list(self.models.items()):
+        with self.lock:
+            choisis = list(self.models.items())
+        for name, chosen in choisis:
             if name not in self.cfg.engines:
                 continue
             try:
@@ -303,13 +292,15 @@ class State:
             except RuntimeError:
                 continue
             if offered and chosen not in offered:
-                del self.models[name]
-                changed = True
+                # Probed outside the lock (it may wait 10 s); dropped only if
+                # nobody chose another model meanwhile.
+                with self.lock:
+                    if self.models.get(name) != chosen:
+                        continue
+                    del self.models[name]
+                    _ecris(self._models_path(), self.models)
                 self.report("engine %s: %r is no longer served -> back to %r"
                             % (name, chosen, self.cfg.engines[name].model))
-        if changed:
-            self._models_path().parent.mkdir(parents=True, exist_ok=True)
-            self._models_path().write_text(json.dumps(self.models, indent=2))
 
     def list_models(self) -> dict:
         out = {}
@@ -836,6 +827,23 @@ class State:
             except (OSError, ValueError, AttributeError):
                 continue
         return None
+
+
+def _lis(chemin: pathlib.Path) -> dict:
+    try:
+        return json.loads(chemin.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _ecris(chemin: pathlib.Path, donnees: dict) -> None:
+    """⚠️ ATOMIC. A choice file cut mid-write (a crash, a full disk) reads back
+    as {} -- every remembered choice gone, without a word. Written aside,
+    then renamed over: the old file or the new one, never half of one."""
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    tmp = chemin.with_suffix(".tmp")
+    tmp.write_text(json.dumps(donnees, indent=2, ensure_ascii=False))
+    tmp.replace(chemin)
 
 
 class Handler(socketserver.StreamRequestHandler):

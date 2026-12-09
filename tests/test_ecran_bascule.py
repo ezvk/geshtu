@@ -1,6 +1,7 @@
 """daemon `set-ecran`: the window switch wins over [ecran] actif, and persists."""
 import json
 import pathlib
+import threading
 import types
 
 from geshtu import daemon
@@ -11,6 +12,7 @@ def etat(tmp_path, actif_config):
     st.cfg = types.SimpleNamespace(raw={"ecran": {"actif": actif_config}},
                                    sessions=pathlib.Path(tmp_path))
     st.prefs = {}
+    st.lock = threading.RLock()
     st.report = lambda line: None
     return st
 
