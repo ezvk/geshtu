@@ -112,3 +112,49 @@ def test_stop_cuts_the_phrase_being_spoken(runtime):
     t.joue = joue = PwPlay()
     t.stop()
     assert joue.coupe and t.joue is None
+
+
+def test_no_start_while_the_previous_run_is_stopping(runtime):
+    """stop() releases the capture outside its lock (it waits for the
+    recorder): a start in that window got its queue poisoned and its capture
+    file deleted by the end of the old stop."""
+    import threading
+    st, src = etat([])
+    t = traduction.Traducteur(st)
+    dans_stop, relache = threading.Event(), threading.Event()
+
+    def stop_lent(session):
+        dans_stop.set()
+        relache.wait(5)
+    src.stop = stop_lent
+    t.start("node:42", "en", "fr")
+    arret = threading.Thread(target=t.stop)
+    arret.start()
+    assert dans_stop.wait(5)
+    r = t.start("node:42", "en", "fr")
+    assert r["ok"] is False and t.status()["etat"] == "stopping"
+    relache.set()
+    arret.join(5)
+    assert t.status()["etat"] == "idle"
+    assert t.start("node:42", "en", "fr")["ok"] is True
+    src.stop = lambda session: None
+    t.stop()
+
+
+def test_a_phrase_back_from_whisper_after_the_stop_is_dropped(runtime, monkeypatch):
+    st, _ = etat([])
+    t = traduction.Traducteur(st)
+    t.start("node:42", "en", "fr")
+    arret = t.arret
+
+    def whisper(*a):
+        arret.set()                                 # the stop lands during the call
+        return "hello"
+    monkeypatch.setattr(traduction.engines, "transcribe", whisper)
+    monkeypatch.setattr(t, "_traduit", lambda *a: "bonjour")
+    st.cfg.engine = lambda name: None
+    try:
+        t._phrase(b"\0\0" * 1600, "en", "fr", arret)
+        assert t.lignes == [] and t.a_dire.empty()
+    finally:
+        t.stop()

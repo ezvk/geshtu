@@ -104,7 +104,13 @@ def ecoute(wav: pathlib.Path, arret: threading.Event, seuil, rappel) -> None:
 
 
 class Traducteur:
-    """One live translation at a time. States: idle, running."""
+    """One live translation at a time. States: idle, running, stopping.
+
+    ⚠️ STOPPING IS A STATE OF ITS OWN. stop() waits for the recorder outside
+    the lock; called « idle » meanwhile, a start in that window got the old
+    stop's end-of-queue mark in its new queue (no voice for the whole run),
+    its capture file deleted, and its lowered volume put back. A start is
+    refused until the stop has finished."""
 
     def __init__(self, state) -> None:
         self.state = state
@@ -137,6 +143,8 @@ class Traducteur:
         if entree == cible:
             return {"ok": False, "error": "the audio is already in %s" % NOMS.get(cible, cible)}
         with self.lock:
+            if self.etat == "stopping":
+                return {"ok": False, "error": "the previous translation is still stopping"}
             if self.etat != "idle":
                 return {"ok": False, "error": "already translating"}
             if self.state.session is not None:
@@ -200,11 +208,11 @@ class Traducteur:
 
     def stop(self) -> dict:
         with self.lock:
-            if self.etat == "idle":
-                return {"ok": True, "etat": "idle"}
+            if self.etat != "running":
+                return {"ok": True, "etat": self.etat}
             self.arret.set()
-            session, src = self.session, self.src
-            self.etat, self.session, self.src = "idle", None, None
+            session, src, a_dire = self.session, self.src, self.a_dire
+            self.etat, self.session, self.src = "stopping", None, None
             joue, self.joue = self.joue, None
         try:
             src.stop(session)
@@ -214,12 +222,16 @@ class Traducteur:
         # up to twelve seconds over a source whose volume was already back up.
         if joue is not None and joue.poll() is None:
             joue.terminate()
-        self.a_dire.put(None)
-        self._remonter()
-        # The capture grows at 32 kB/s in XDG_RUNTIME_DIR (RAM): drop it.
-        for f in session.root.iterdir():
-            if f.suffix == ".wav":
-                f.unlink(missing_ok=True)
+        a_dire.put(None)
+        try:
+            self._remonter()
+            # The capture grows at 32 kB/s in XDG_RUNTIME_DIR (RAM): drop it.
+            for f in session.root.iterdir():
+                if f.suffix == ".wav":
+                    f.unlink(missing_ok=True)
+        finally:
+            with self.lock:
+                self.etat = "idle"
         self.state.report("live translation stopped")
         return {"ok": True, "etat": "idle"}
 
