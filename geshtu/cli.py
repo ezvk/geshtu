@@ -1,11 +1,11 @@
 """The command line client. It talks to the daemon and formats the answer."""
 from __future__ import annotations
 
-import json
-import socket
 import sys
 
-from geshtu import daemon
+from geshtu.client import DemonInjoignable
+from geshtu.client import call
+from geshtu.client import hms
 
 USAGE = """geshtu — self-hosted meeting intelligence
 
@@ -51,25 +51,6 @@ first, then list the targets.
 """
 
 
-def call(msg: dict) -> dict:
-    path = daemon.socket_path()
-    try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(str(path))
-    except OSError:
-        raise SystemExit(
-            "no daemon on %s -- start it with `geshtu daemon`" % path)
-    with sock:
-        sock.sendall((json.dumps(msg) + "\n").encode())
-        data = b""
-        while not data.endswith(b"\n"):
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            data += chunk
-    return json.loads(data or b"{}")
-
-
 def _bascule(nom: str, cmd: str) -> int:
     """Shared body of `geshtu dictee`/`geshtu commande`: guard against a
     mango key-repeat storm BEFORE the daemon is even contacted, then a single
@@ -93,11 +74,6 @@ def _bascule(nom: str, cmd: str) -> int:
     elif "matched" in r:
         print(("▶ %s" % r["id"]) if r.get("matched") else "pas compris")
     return 0
-
-
-def hms(seconds: float) -> str:
-    s = int(seconds)
-    return "%02d:%02d:%02d" % (s // 3600, (s % 3600) // 60, s % 60)
 
 
 def _models_add(args: list[str]) -> int:
@@ -132,6 +108,14 @@ def _models_add(args: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except DemonInjoignable as exc:
+        print("no daemon -- %s ; start it with `geshtu daemon`" % exc)
+        return 2
+
+
+def _main(argv: list[str] | None = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
     # None = let the daemon use the remembered choice (see State.language()).
     language = None
@@ -164,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd, rest = args[0], args[1:]
 
     if cmd == "daemon":
+        from geshtu import daemon
         return daemon.main()
 
     if cmd == "targets":

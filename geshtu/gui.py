@@ -22,8 +22,21 @@ from gi.repository import Gtk   # noqa: E402
 
 # Not imported as `etat`: apply() has a local `etat` (the reading's).
 from geshtu import etat as etat_demon  # noqa: E402
-from geshtu.cli import call     # noqa: E402
-from geshtu.cli import hms      # noqa: E402
+from geshtu import client       # noqa: E402
+from geshtu.client import hms   # noqa: E402
+
+
+def call(msg: dict, timeout: float = 30) -> dict:
+    """A request from a button or a menu, on the GTK thread.
+
+    ⚠️ BOUNDED, AND NEVER RAISES. Without a timeout a stuck daemon froze the
+    window for good; an unreachable one raised out of the handler. Its error
+    comes back as any refusal does, and the handlers already log those.
+    """
+    try:
+        return client.call(msg, timeout=timeout)
+    except (client.DemonInjoignable, ValueError) as exc:
+        return {"ok": False, "error": "démon injoignable -- %s" % exc}
 
 # Streams first, because that is what one actually picks; the two fallbacks
 # after, because they are what one falls back to.
@@ -38,8 +51,9 @@ class Window(Gtk.ApplicationWindow):
         # What the daemon says the main button does (geshtu/etat.py).
         self.action = "start"
         self.traduction_active = False
+        self.en_vol = False
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box =Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
             getattr(box, "set_margin_" + side)(14)
         self.set_child(box)
@@ -94,7 +108,10 @@ class Window(Gtk.ApplicationWindow):
         # trouvait 11. 0 = celui de la config.
         qui = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         qui.append(Gtk.Label(label="Locuteurs", xalign=0))
-        defaut = int(call({"cmd": "status"}).get("locuteurs_defaut") or 0)
+        # One status for everything read at opening; a dead daemon gives
+        # defaults here, and the first tick() says « injoignable ».
+        debut = call({"cmd": "status"}, timeout=5)
+        defaut = int(debut.get("locuteurs_defaut") or 0)
         self.locuteurs = Gtk.SpinButton.new_with_range(0, 12, 1)
         self.locuteurs.set_value(defaut)
         self.locuteurs.set_tooltip_text("how many people speak -- 0 = the config's value")
@@ -113,7 +130,7 @@ class Window(Gtk.ApplicationWindow):
         # screen kept, so the vision model (LFM) is never loaded on the GPU.
         qui.append(Gtk.Label(label="Écran", xalign=0))
         self.ecran = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.ecran.set_active(bool(call({"cmd": "status"}).get("ecran")))
+        self.ecran.set_active(bool(debut.get("ecran")))
         self.ecran.set_tooltip_text(
             "Garder l'écran partagé à chaque changement, puis le lire avec le modèle "
             "de vision (LFM, GPU) -- pour le prochain enregistrement")
@@ -561,12 +578,30 @@ class Window(Gtk.ApplicationWindow):
 
     # ---------------------------------------------------------------- state
     def tick(self) -> bool:
+        # One status in flight at a time: a slow daemon used to pile up one
+        # thread per second.
+        if self.en_vol:
+            return True
+        self.en_vol = True
+
         def work():
-            GLib.idle_add(self.apply, call({"cmd": "status"}))
+            try:
+                r = client.call({"cmd": "status"}, timeout=5)
+            except (client.DemonInjoignable, ValueError) as exc:
+                r = {"injoignable": str(exc)}
+            GLib.idle_add(self.apply, r)
         threading.Thread(target=work, daemon=True).start()
         return True
 
     def apply(self, r) -> bool:
+        self.en_vol = False
+        if "injoignable" in r:
+            # ⚠️ SAID, NOT GUESSED: no answer is not « idle ».
+            self.state.set_text("démon injoignable -- %s" % r["injoignable"])
+            for w in (self.button, self.openfile, self.resumer, self.abandonner,
+                      self.traduire, self.lire, self.lire_sel, self.lire_stop):
+                w.set_sensitive(False)
+            return False
         mode, self.action = etat_demon.depuis(r)
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))

@@ -1,0 +1,52 @@
+"""Talking to the daemon: the socket, one request, one answer. Standard library only.
+
+⚠️ THE WINDOW AND THE TRAY IMPORT THIS, NOT THE DAEMON. They used to get
+`call()` from cli.py, which imported daemon.py whole for its socket path: every
+click on the icon and every keyboard shortcut loaded the daemon's code.
+
+⚠️ A DAEMON THAT DOES NOT ANSWER IS AN ERROR, NEVER AN EMPTY ANSWER. The
+previous `call()` returned `{}` when the daemon closed the socket without a
+reply, and `etat.depuis({})` reads « idle »: a dead daemon looked like one at
+rest. It also raised SystemExit when there was no daemon, which in the
+window's polling thread killed that thread silently and froze the window on
+its last state -- the failure the window's docstring warns about.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import socket
+
+
+class DemonInjoignable(OSError):
+    """No daemon, a daemon that does not answer in time, or half an answer."""
+
+
+def socket_path() -> pathlib.Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return pathlib.Path(base) / "geshtu.sock"
+
+
+def call(msg: dict, timeout: float | None = None) -> dict:
+    """One request. `timeout` is the caller's: None for the CLI, whose
+    `dictee` or `lire` may wait minutes for a model server to start; a few
+    seconds for a window or an icon polling `status`."""
+    path = socket_path()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(path))
+            s.sendall((json.dumps(msg) + "\n").encode())
+            ligne = s.makefile("rb").readline()
+    except OSError as exc:                     # TimeoutError is one
+        raise DemonInjoignable("%s: %s" % (path, exc)) from exc
+    if not ligne.endswith(b"\n"):
+        raise DemonInjoignable("incomplete answer from %s" % path)
+    return json.loads(ligne)
+
+
+def hms(seconds: float) -> str:
+    s = int(seconds)
+    return "%02d:%02d:%02d" % (s // 3600, (s % 3600) // 60, s % 60)
+

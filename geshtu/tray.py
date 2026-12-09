@@ -35,9 +35,9 @@ import gi
 from gi.repository import Gio    # noqa: E402
 from gi.repository import GLib   # noqa: E402
 
+from geshtu import client       # noqa: E402
 from geshtu import etat         # noqa: E402
-from geshtu.cli import call      # noqa: E402
-from geshtu.cli import hms       # noqa: E402
+from geshtu.client import hms    # noqa: E402
 
 assert gi  # imported for the typelib side effect
 
@@ -139,6 +139,7 @@ class Item:
         self.action = "start"
         self.summary = "idle"
         self.status = "Active"
+        self.en_vol = False
 
         self.node = Gio.DBusNodeInfo.new_for_xml(XML)
         self.conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -214,25 +215,41 @@ class Item:
         if self.action == "wait":
             return
         if self.action in ("stop", "discard"):
-            call({"cmd": "stop"})
+            client.call({"cmd": "stop"}, timeout=30)
         else:
             # ⚠️ NO SOURCE PICKER HERE, and that is deliberate: an application
             # stream cannot be chosen from an icon, and guessing one would
             # record the wrong thing silently. Without a prior choice the
             # daemon refuses and says so; the window is where one chooses.
             # No language here: the daemon's remembered choice applies.
-            call({"cmd": "start", "targets": ["default:output"]})
+            client.call({"cmd": "start", "targets": ["default:output"]}, timeout=30)
         self.tick()
 
     # ------------------------------------------------------------- state
     def tick(self) -> bool:
+        # One status in flight at a time, and a dead daemon is said, never
+        # read as « idle » (geshtu/client.py).
+        if self.en_vol:
+            return True
+        self.en_vol = True
+
         def work():
-            GLib.idle_add(self.apply, call({"cmd": "status"}))
+            try:
+                r = client.call({"cmd": "status"}, timeout=5)
+            except (client.DemonInjoignable, ValueError) as exc:
+                r = {"injoignable": str(exc)}
+            GLib.idle_add(self.apply, r)
         threading.Thread(target=work, daemon=True).start()
         return True
 
     def apply(self, r) -> bool:
+        self.en_vol = False
         was_listening, was_status = self.listening, self.status
+        if "injoignable" in r:
+            self.action, self.listening = "wait", False
+            self.summary, self.status = "démon injoignable", "Active"
+            self._signale(was_listening, was_status)
+            return False
         mode, self.action = etat.depuis(r)
         self.recording = mode == "recording"
         self.busy = bool(r.get("processing"))
@@ -256,12 +273,15 @@ class Item:
         else:
             self.summary = "idle"
             self.status = "Active"
+        self._signale(was_listening, was_status)
+        return False
+
+    def _signale(self, was_listening, was_status) -> None:
         if self.listening != was_listening:
             self.emit("NewIcon")
         if self.status != was_status:
             self.emit("NewStatus", GLib.Variant("(s)", (self.status,)))
         self.emit("NewToolTip")
-        return False
 
 
 def main() -> int:
