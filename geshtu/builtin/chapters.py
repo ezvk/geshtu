@@ -10,8 +10,10 @@ One hour of speech is 10,000 to 15,000 tokens. The whole transcript therefore
 NEVER fits. Chaptering is what makes duration stop being a constraint: only
 one chapter is ever submitted at a time. Proven on a 2 h 35 conference.
 
-Boundaries come from a similarity drop between consecutive slices (text
-tiling), not from a fixed length, so a chapter ends where the subject changes.
+A meeting that fits the word budget is ONE chapter. One that does not is cut
+where consecutive slices are least alike (the deepest similarity trough),
+then each half again, until every part fits: a cut lands on a change of
+subject rather than at a fixed length, and only where the budget forces one.
 """
 from __future__ import annotations
 
@@ -86,21 +88,6 @@ class Chaptering:
             report("%d slices, too few to chapter" % len(gros))
             return
 
-        # ⚠️ L EMBEDDER A UN PLAFOND, ET IL REFUSE AU LIEU DE COUPER. harrier
-        # sur OVMS (2026-11-20) : « Input length 562 longer than allowed » --
-        # un 400 pour une tranche de 334 mots, qui emportait tout le
-        # chapitrage. Le sujet d une tranche se lit dans son debut : on
-        # n envoie que ses MOTS_EMBED premiers mots (300 passent, mesure).
-        vectors = engines.embed(cfg.engine("embed"),
-                                [" ".join(segs[i].text.split()[:MOTS_EMBED]) for i in gros])
-        scores = [_cosine(vectors[i], vectors[i + 1]) for i in range(len(vectors) - 1)]
-        mean = sum(scores) / len(scores)
-        spread = (sum((x - mean) ** 2 for x in scores) / len(scores)) ** 0.5
-        # Calibrated rather than guessed: a fixed cosine threshold means
-        # nothing across different content.
-        threshold = mean - 0.6 * spread
-        report("%d slices, similarity threshold %.3f" % (len(segs), threshold))
-
         # ⚠️ LE BUDGET COMPTE TOUS LES MOTS, pas seulement ceux des grosses
         # tranches. Chaque petite tranche est comptee avec la grosse qui la
         # precede -- celle dont elle rejoint le chapitre (celles d avant la
@@ -111,7 +98,25 @@ class Chaptering:
         for i, x in enumerate(segs):
             mots[max(bisect.bisect_right(gros, i) - 1, 0)] += len(x.text.split())
         budget = budget_mots(cfg)
-        groups = _split([list(range(len(gros)))], scores, threshold, mots, budget)
+        # ⚠️ SOUS LE BUDGET, LE RESULTAT EST CONNU : un seul chapitre. Les
+        # embeddings ne servent qu a choisir ou couper ; les demander quand
+        # rien ne sera coupe demarrait le serveur d embeddings pour rien.
+        if sum(mots) <= budget:
+            session.chapters = [Chapter(segs[0].start, segs[-1].end, "", "")]
+            report("%d words within the %d-word budget: one chapter" % (sum(mots), budget))
+            return
+
+        # ⚠️ L EMBEDDER A UN PLAFOND, ET IL REFUSE AU LIEU DE COUPER. harrier
+        # sur OVMS (2026-11-20) : « Input length 562 longer than allowed » --
+        # un 400 pour une tranche de 334 mots, qui emportait tout le
+        # chapitrage. Le sujet d une tranche se lit dans son debut : on
+        # n envoie que ses MOTS_EMBED premiers mots (300 passent, mesure).
+        vectors = engines.embed(cfg.engine("embed"),
+                                [" ".join(segs[i].text.split()[:MOTS_EMBED]) for i in gros])
+        scores = [_cosine(vectors[i], vectors[i + 1]) for i in range(len(vectors) - 1)]
+        report("%d slices, %d words over the %d-word budget: cut at the deepest troughs"
+               % (len(segs), sum(mots), budget))
+        groups = _one(list(range(len(gros))), scores, mots, budget)
         # ⚠️ ON REVIENT AUX BORNES REELLES : les groupes portent des indices
         # dans la liste des tranches RETENUES, pas dans la transcription.
         # ⚠️ ET LES CHAPITRES SE SUIVENT SANS TROU : un chapitre finit sur la
@@ -131,26 +136,20 @@ class Chaptering:
         report("%d chapters" % len(session.chapters))
 
 
-def _split(groups, scores, threshold, mots=None, budget=MAX_MOTS):
-    out = []
-    for g in groups:
-        out.extend(_one(g, scores, threshold, mots, budget))
-    return out
+def _one(idx, scores, mots, budget=MAX_MOTS):
+    """Cut at the deepest similarity trough inside the group, then recurse:
+    this keeps long monologues from becoming one giant chapter.
 
-
-def _one(idx, scores, threshold, mots=None, budget=MAX_MOTS):
-    if mots is None or sum(mots[i] for i in idx) <= budget:
+    ⚠️ ONE SLICE OVER THE BUDGET STAYS ONE CHAPTER. A big slice followed by
+    many small ones counts all their words; there is no trough inside a group
+    of one, and asking for its minimum crashed the stage -- and the summary
+    with it. Too long for the model, that chapter alone fails in the summary
+    step (one chapter lost, not the meeting)."""
+    if len(idx) < 2 or sum(mots[i] for i in idx) <= budget:
         return [idx]
-    # Force a cut at the deepest similarity trough inside the group, then
-    # recurse: this keeps long monologues from becoming one giant chapter.
-    inner = [(scores[i], i) for i in idx[:-1]]
-    _, at = min(inner)
-    left = [i for i in idx if i <= at]
-    right = [i for i in idx if i > at]
-    if not left or not right:
-        return [idx]
-    return (_one(left, scores, threshold, mots, budget)
-            + _one(right, scores, threshold, mots, budget))
+    _, at = min((scores[i], i) for i in idx[:-1])
+    return (_one([i for i in idx if i <= at], scores, mots, budget)
+            + _one([i for i in idx if i > at], scores, mots, budget))
 
 
 def _cosine(a, b):
