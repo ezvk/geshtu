@@ -235,7 +235,7 @@ class Item:
         def work():
             try:
                 r = client.call({"cmd": "status"}, timeout=5)
-            except (client.DemonInjoignable, ValueError) as exc:
+            except client.DemonInjoignable as exc:
                 r = {"injoignable": str(exc)}
             GLib.idle_add(self.apply, r)
         threading.Thread(target=work, daemon=True).start()

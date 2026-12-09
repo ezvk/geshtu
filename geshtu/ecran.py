@@ -244,7 +244,10 @@ class Capture:
             except (subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
                 ok, err = False, str(exc)
             if not ok:
-                self.toplevel = ""
+                # The window is NOT forgotten here: its thumbnail was just
+                # taken, so it is still there, and forgetting it ran lswt every
+                # second of a full disk. A window really gone fails the
+                # thumbnail above, which looks it up again.
                 det.attente = True
                 # A grim killed or dead mid-write leaves half a picture; the
                 # next try has another name, so this one would stay.
