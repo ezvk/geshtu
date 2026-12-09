@@ -76,9 +76,13 @@ def test_stop_during_the_synthesis_ends_the_reading(tmp_path, monkeypatch):
     fmt = b"\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00"
     en_synthese, relache = threading.Event(), threading.Event()
 
+    appels = []
+
     def speak(*a):
-        en_synthese.set()
-        relache.wait(5)
+        appels.append(a)
+        if len(appels) == 2:                        # the first passage goes through
+            en_synthese.set()
+            relache.wait(5)
         return lecture._wav(fmt, b"\0\0" * 100)
     monkeypatch.setattr(lecture.engines, "speak", speak)
     monkeypatch.setattr(lecture.commandes, "dire", lambda *a: None)
@@ -86,15 +90,24 @@ def test_stop_during_the_synthesis_ends_the_reading(tmp_path, monkeypatch):
         cfg=types.SimpleNamespace(raw={}, engine=lambda n: types.SimpleNamespace(endpoint="e", model="m")),
         report=lambda *a: None, language=lambda: "fr")
     lecteur = lecture.Lecteur(st)
-    monkeypatch.setattr(lecture.Lecteur, "_joue", lambda self, f, jeton, arret: True)
+    joues = []
+
+    def joue(self, f, jeton, arret):
+        joues.append(f.name if f.is_file() else None)   # really written
+        return True
+    monkeypatch.setattr(lecture.Lecteur, "_joue", joue)
     avant = threading.active_count()
-    assert lecteur.bascule("Un texte à lire, assez long pour un passage.")["ok"]
+    assert lecteur.bascule("Un premier passage.\n\nUn second passage.")["ok"]
     assert en_synthese.wait(5)
-    lecteur.stop()                                  # during the synthesis
+    fin = time.time() + 5
+    while not joues and time.time() < fin:          # the first one is played
+        time.sleep(0.01)
+    lecteur.stop()                                  # during the second synthesis
     relache.set()
     fin = time.time() + 3
     while threading.active_count() > avant and time.time() < fin:
         time.sleep(0.05)
     assert threading.active_count() == avant        # reader and producer both ended
     assert lecteur.status()["etat"] == "idle"
-    assert not list((tmp_path / "run").rglob("lecture-*"))
+    assert len(joues) == 1 and joues[0] and joues[0].startswith("lecture-")
+    assert not list((tmp_path / "run").rglob("lecture-*"))     # it was there, it is gone
