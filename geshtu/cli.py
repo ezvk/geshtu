@@ -1,6 +1,7 @@
 """The command line client. It talks to the daemon and formats the answer."""
 from __future__ import annotations
 
+import os
 import sys
 
 from geshtu.client import DemonInjoignable
@@ -20,6 +21,8 @@ USAGE = """geshtu — self-hosted meeting intelligence
                                    (the latest one by default)
   geshtu models                    engines, their device, and what they serve
   geshtu model <engine> <name>     point an engine at another model
+  geshtu endpoint <engine> [addr]  point an engine at another server
+                                   (localhost:1337 = Jan; empty = the config's)
   geshtu models add <dir|hf:id>    serve a model dropped in the repository
   geshtu models remove <name>      stop serving it
   geshtu serveurs                  geshtu's own model servers, and what they hold
@@ -42,9 +45,9 @@ Options:
                                    (sent to Whisper: sessions, dictation, commands)
 
 `dictee`, `commande` and `lire` are toggles, meant for a keyboard shortcut: the
-first invocation starts (listening, or reading), the second stops (or pauses). Whisper
-always detects the language -- there is no override, on purpose (see
-geshtu/engines.py).
+first invocation starts (listening, or reading), the second stops (or pauses).
+Whisper is told the spoken language (`geshtu entree`, `--entree`): it does not
+detect it per request (see geshtu/engines.py).
 
 An application target only exists while it is playing. Start the playback
 first, then list the targets.
@@ -164,12 +167,22 @@ def _main(argv: list[str] | None = None) -> int:
         if not rest:
             print("usage: geshtu start <key> [<key>...]   (see `geshtu targets`)")
             return 1
-        r = call({"cmd": "start", "targets": rest, "language": language,
+        # A file is read by the daemon, whose working directory is not ours
+        # (its home, under systemd): a relative path is made absolute here.
+        cibles = ["file:" + os.path.abspath(t[5:]) if t.startswith("file:") else t
+                  for t in rest]
+        r = call({"cmd": "start", "targets": cibles, "language": language,
                   "entree": entree})
         print(r.get("error") or ("recording %s" % r.get("session")))
         return 0 if r.get("ok") else 1
 
     if cmd == "stop":
+        # ⚠️ SAID, NOT SWALLOWED: the languages of a session are fixed at
+        # `start`, and `stop` sends none -- `stop --lang en` did nothing.
+        if language or entree:
+            print("--lang/--entree go with `start` (or `geshtu resumer --lang en` "
+                  "to summarise again in another language)")
+            return 1
         r = call({"cmd": "stop"})
         if r.get("discarded"):
             print("%s arrêtée, rien transcrit" % r.get("session"))
