@@ -347,9 +347,13 @@ class PipeWireSource:
 
     def stop(self, session) -> None:
         pids = []
+        # ⚠️ ONLY REAL PIDS. kill(0) signals the daemon's own group, kill(-1)
+        # every process of the user; waitpid(0) reaps any child of ours.
         for f in sorted(session.root.glob("*.pid")):
             try:
-                pids.append(int(f.read_text().strip()))
+                pid = int(f.read_text().strip())
+                if pid > 0:
+                    pids.append(pid)
             except (OSError, ValueError):
                 pass
             f.unlink(missing_ok=True)
@@ -573,6 +577,8 @@ def _alive(pid: int) -> bool:
     whole five seconds after they had exited, unless another thread happened
     to start a subprocess (which reaps them) meanwhile. Reaped here first; a
     recorder left by a previous daemon is not our child and is only probed."""
+    if pid <= 0:                                    # a group, not a process
+        return False
     try:
         if os.waitpid(pid, os.WNOHANG)[0] == pid:
             return False
