@@ -71,3 +71,44 @@ def test_valid_volume_file_is_restored(runtime, monkeypatch):
     st, _ = etat([])
     traduction.Traducteur(st)
     assert rendus == [(42, 0.5, "Firefox")]
+
+
+def test_stop_then_start_never_revives_the_previous_listener(runtime, monkeypatch):
+    st, _ = etat([])
+    t = traduction.Traducteur(st)
+    t.start("node:42", "en", "fr")
+    premier = t.arret
+    t.stop()
+    t.start("node:42", "en", "fr")
+    try:
+        assert premier.is_set()                     # the first run stays stopped
+        assert not t.arret.is_set()
+        # The first listener comes back from a Whisper call after the restart:
+        # its phrase is not shown, not spoken, not translated.
+        monkeypatch.setattr(traduction.engines, "transcribe", lambda *a: "hello")
+        monkeypatch.setattr(t, "_traduit", lambda *a: "bonjour")
+        st.cfg.engine = lambda name: None
+        t._phrase(b"\0\0" * 1600, "en", "fr", premier)
+        assert t.lignes == [] and t.a_dire.empty()
+        t._phrase(b"\0\0" * 1600, "en", "fr", t.arret)      # the current run's does
+        assert [x["traduction"] for x in t.lignes] == ["bonjour"]
+    finally:
+        t.stop()
+
+
+def test_stop_cuts_the_phrase_being_spoken(runtime):
+    st, _ = etat([])
+    t = traduction.Traducteur(st)
+    t.start("node:42", "en", "fr")
+
+    class PwPlay:
+        coupe = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.coupe = True
+    t.joue = joue = PwPlay()
+    t.stop()
+    assert joue.coupe and t.joue is None

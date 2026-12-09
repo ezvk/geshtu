@@ -118,6 +118,7 @@ class Traducteur:
         self.src = None
         self.arret = threading.Event()
         self.a_dire: queue.Queue = queue.Queue()
+        self.joue: subprocess.Popen | None = None      # the pw-play speaking now
         self.seuil = SEUIL_VOIX
         self.baisse: tuple[int, float, str] | None = None   # (node, volume d'origine, application)
         self.contexte: list[tuple[str, str]] = []      # (phrase, traduction), les dernières
@@ -177,15 +178,21 @@ class Traducteur:
             self.etat, self.source, self.cible = "running", entree, cible
             self.lignes = []
             self.contexte = []
-            self.arret.clear()
+            # ⚠️ A NEW EVENT, NEVER THE OLD ONE CLEARED. A stop then a quick
+            # start cleared the flag the previous listener was still holding,
+            # stuck in a Whisper call: it came back to life beside the new one,
+            # on the same capture file, and every phrase was translated twice.
+            # Each run keeps its own flag, set for good by its stop (as
+            # lecture.py and direct.py do).
+            arret = self.arret = threading.Event()
             self.a_dire = queue.Queue()
         # Outside our lock: _baisser() reports, and report() takes the daemon's.
         if a_baisser is not None:
             self._baisser(a_baisser)
-        threading.Thread(target=self._ecoute, args=(track.segments[0], entree, cible),
+        threading.Thread(target=self._ecoute, args=(track.segments[0], entree, cible, arret),
                          daemon=True).start()
         if self.voix:
-            threading.Thread(target=self._parle, daemon=True).start()
+            threading.Thread(target=self._parle, args=(arret, self.a_dire), daemon=True).start()
         self.state.report("live translation %s -> %s from %s%s" % (
             entree, cible, target.label, "" if self.voix else
             " (subtitles only: the capture would hear the voice)"))
@@ -198,10 +205,15 @@ class Traducteur:
             self.arret.set()
             session, src = self.session, self.src
             self.etat, self.session, self.src = "idle", None, None
+            joue, self.joue = self.joue, None
         try:
             src.stop(session)
         except Exception as exc:                       # noqa: BLE001
             self.state.report("stopping the capture: %s" % exc)
+        # ⚠️ THE PHRASE BEING SPOKEN STOPS TOO. Left to finish, it went on for
+        # up to twelve seconds over a source whose volume was already back up.
+        if joue is not None and joue.poll() is None:
+            joue.terminate()
         self.a_dire.put(None)
         self._remonter()
         # The capture grows at 32 kB/s in XDG_RUNTIME_DIR (RAM): drop it.
@@ -212,14 +224,16 @@ class Traducteur:
         return {"ok": True, "etat": "idle"}
 
     # -- the capture, read while it grows ---------------------------------
-    def _ecoute(self, wav: pathlib.Path, entree: str, cible: str) -> None:
-        ecoute(wav, self.arret, lambda: self.seuil,
-               lambda pcm, *_: self._phrase(pcm, entree, cible))
+    def _ecoute(self, wav: pathlib.Path, entree: str, cible: str,
+                arret: threading.Event) -> None:
+        ecoute(wav, arret, lambda: self.seuil,
+               lambda pcm, *_: self._phrase(pcm, entree, cible, arret))
 
-    def _phrase(self, pcm: bytes, entree: str, cible: str) -> None:
+    def _phrase(self, pcm: bytes, entree: str, cible: str,
+                arret: threading.Event) -> None:
         cfg = self.state.cfg
         clip = self.session.root / "phrase.wav" if self.session else None
-        if clip is None:
+        if clip is None or arret.is_set():
             return
         with wave.open(str(clip), "wb") as w:
             w.setnchannels(1)
@@ -232,7 +246,7 @@ class Traducteur:
         except Exception as exc:                       # noqa: BLE001
             self.state.report("translation: whisper failed: %s" % exc)
             return
-        if not texte or texte.lower() in FANTOMES:
+        if not texte or texte.lower() in FANTOMES or arret.is_set():
             return
         try:
             trad = self._traduit(texte, entree, cible)
@@ -242,9 +256,12 @@ class Traducteur:
         ligne = {"quand": time.strftime("%H:%M:%S"), "original": texte,
                  "traduction": trad, "delai": round(time.time() - t0, 1)}
         with self.lock:
+            # A phrase of a run already stopped: not on the next run's screen.
+            if arret.is_set():
+                return
             self.lignes.append(ligne)
-        if trad and self.voix:
-            self.a_dire.put(trad)
+            if trad and self.voix:
+                self.a_dire.put(trad)
 
     def _traduit(self, texte: str, entree: str, cible: str) -> str:
         cfg = self.state.cfg
@@ -294,20 +311,22 @@ class Traducteur:
                             temperature=0).strip()
 
     # -- the voice, one phrase after the other ----------------------------
-    def _parle(self) -> None:
+    def _parle(self, arret: threading.Event, a_dire: queue.Queue) -> None:
         cfg = self.state.cfg
         lang, voix = KOKORO[self.cible]
         voix = cfg.raw.get("lecture", {}).get("voix_" + self.cible) or voix
         n = 0
         while True:
-            trad = self.a_dire.get()
-            if trad is None or self.arret.is_set():
+            trad = a_dire.get()
+            if trad is None or arret.is_set():
                 return
             try:
                 fmt, data = _riff(engines.speak(cfg.engine("tts"), trad, voix, lang))
             except Exception as exc:                   # noqa: BLE001
                 self.state.report("translation: kokoro failed: %s" % exc)
                 continue
+            if arret.is_set():                         # stopped during the synthesis
+                return
             root = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "geshtu-traduction"
             f = root / ("voix-%d.wav" % (n % 2))
             n += 1
@@ -315,7 +334,20 @@ class Traducteur:
                 f.write_bytes(_wav(fmt, data))
             except OSError:
                 return
-            subprocess.run(["pw-play", str(f)], check=False)
+            try:
+                proc = subprocess.Popen(["pw-play", str(f)])
+            except OSError as exc:
+                self.state.report("translation: pw-play: %s" % exc)
+                return
+            with self.lock:
+                if arret.is_set():                     # stopped while starting it
+                    proc.terminate()
+                else:
+                    self.joue = proc
+            proc.wait()
+            with self.lock:
+                if self.joue is proc:
+                    self.joue = None
 
     # -- lower the source while Kokoro speaks over it ------------------------
     #
