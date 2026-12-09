@@ -42,7 +42,7 @@ def test_forbidden_pairs_refuse_an_unsorted_context():
     order, a pair was silently missed. Said, rather than wrong."""
     tout = np.ones(589, dtype=bool)
     contexte = [(0, tout), (1, tout), (0, tout)]       # window 0 split by window 1
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         diarisation._interdits(contexte, 10.0 / 589)
 
 

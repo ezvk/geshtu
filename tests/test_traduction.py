@@ -29,8 +29,8 @@ class Source:
 def etat(journal):
     src = Source()
     cfg = types.SimpleNamespace(raw={"traduction": {"attenuation_db": 0}})
-    return types.SimpleNamespace(cfg=cfg, session=None, report=journal.append,
-                                 source=lambda: src), src
+    return types.SimpleNamespace(cfg=cfg, active=lambda: cfg, session=None,
+                                 report=journal.append, source=lambda: src), src
 
 
 @pytest.fixture
@@ -180,3 +180,22 @@ def test_a_string_is_not_a_volume_record(runtime, monkeypatch):
     traduction.Traducteur(etat(journal)[0])
     assert rendus == [] and not f.exists()
     assert any("unreadable" in line for line in journal)     # said, not silent
+
+
+def test_stop_never_stays_stopping(runtime):
+    """Whatever fails after the state became « stopping », it ends « idle »:
+    a stuck « stopping » would refuse every start until the daemon restarts."""
+    st, _ = etat([])
+    t = traduction.Traducteur(st)
+    t.start("node:42", "en", "fr")
+
+    class Rebelle:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            raise OSError("no such process")
+    t.joue = Rebelle()
+    with pytest.raises(OSError):
+        t.stop()
+    assert t.status()["etat"] == "idle"

@@ -121,7 +121,7 @@ class Direct:
             w.setframerate(RATE)
             w.writeframes(pcm)
         try:
-            texte = engines.transcribe(self.state.cfg.engine("asr"), clip,
+            texte = engines.transcribe(self.state.active().engine("asr"), clip,
                                        session.langue_entree or None).strip()
         except Exception as exc:                       # noqa: BLE001
             self.state.report("live transcript: whisper failed: %s" % exc)
