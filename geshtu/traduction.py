@@ -214,16 +214,17 @@ class Traducteur:
             session, src, a_dire = self.session, self.src, self.a_dire
             self.etat, self.session, self.src = "stopping", None, None
             joue, self.joue = self.joue, None
+        # From here to the end, whatever fails: « stopping » ends « idle ».
         try:
-            src.stop(session)
-        except Exception as exc:                       # noqa: BLE001
-            self.state.report("stopping the capture: %s" % exc)
-        # ⚠️ THE PHRASE BEING SPOKEN STOPS TOO. Left to finish, it went on for
-        # up to twelve seconds over a source whose volume was already back up.
-        if joue is not None and joue.poll() is None:
-            joue.terminate()
-        a_dire.put(None)
-        try:
+            try:
+                src.stop(session)
+            except Exception as exc:                   # noqa: BLE001
+                self.state.report("stopping the capture: %s" % exc)
+            # ⚠️ THE PHRASE BEING SPOKEN STOPS TOO. Left to finish, it went on
+            # for up to twelve seconds over a source whose volume was back up.
+            if joue is not None and joue.poll() is None:
+                joue.terminate()
+            a_dire.put(None)
             self._remonter()
             # The capture grows at 32 kB/s in XDG_RUNTIME_DIR (RAM): drop it.
             for f in session.root.iterdir():
