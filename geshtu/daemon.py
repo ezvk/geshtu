@@ -361,9 +361,17 @@ class State:
             except BaseException:                        # noqa: BLE001
                 self.report(traceback.format_exc())
             finally:
+                # ⚠️ ONLY A RUN THAT TRANSCRIBES DECIDES. Partial segments come
+                # from the transcribe stage alone; a later run of other stages
+                # (resumer, the sinks of `noms`) that finishes must not clear
+                # a partial transcript, nor one that fails mark a whole one.
+                # In memory only: after a restart the mark is gone, and
+                # `resumer` / `noms` no longer know (`reprocess` still does).
+                transcrit = "transcribe" in (self.cfg.stages if etapes is None else etapes)
                 with self.lock:
                     self.busy = self.travail = ""
-                    (self.incomplets.discard if fini else self.incomplets.add)(session.id)
+                    if transcrit:
+                        (self.incomplets.discard if fini else self.incomplets.add)(session.id)
 
     # -- commands -------------------------------------------------------
     def source(self):
@@ -713,6 +721,14 @@ class State:
             return {"ok": False, "error": "no recording to name the speakers of"}
         if occupe:
             return {"ok": False, "error": "the note is still being written -- name it when it is done"}
+        # ⚠️ FROM DISK, NOT `self.derniere`. That object is the one recorded
+        # and first processed; a `reprocess` since then worked on a NEW one,
+        # and saving the old one would write its (partial) transcript back
+        # over the reprocessed session, then the sinks over the note.
+        try:
+            session = models.Session.load(session.root)
+        except (OSError, ValueError, KeyError) as exc:
+            return {"ok": False, "error": "cannot read %s: %s" % (session.id, exc)}
         session.noms = propres
         session.save()
         if incomplet:
@@ -875,6 +891,7 @@ class State:
         # PRÉCÉDENTE, et on résumerait la mauvaise réunion sans le dire.
         with self.lock:
             occupe = self.travail or not self.jobs.empty()
+            incomplets = set(self.incomplets)
         if occupe:
             return {"ok": False, "error": "un traitement est en cours -- résumer après"}
         if sid:
@@ -888,6 +905,11 @@ class State:
         s = models.Session.load(root)
         if not s.segments:
             return {"ok": False, "error": "%s n'a pas de transcription" % s.id}
+        # ⚠️ A PARTIAL TRANSCRIPT IS NOT SUMMARISED: the sinks that follow
+        # would write a truncated note and `mp3` delete the WAVs (see noms).
+        if s.id in incomplets:
+            return {"ok": False, "error": "la transcription de %s est incomplète (abandon ou "
+                    "échec) -- `geshtu reprocess %s` d'abord" % (s.id, s.id)}
         if language:
             s.language = language
         self.jobs.put((s, self.RESUME))
