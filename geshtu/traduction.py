@@ -25,7 +25,7 @@ import threading
 import time
 import wave
 
-from geshtu import engines, models
+from geshtu import audio, engines, models
 # Kokoro's phonemisation codes and one voice per language: one table, in
 # lecture.py, shared with the read-aloud of the selection.
 from geshtu.lecture import KOKORO, _riff, _wav
@@ -63,10 +63,8 @@ def ecoute(wav: pathlib.Path, arret: threading.Event, seuil, rappel) -> None:
     debut = None
     while debut is None and not arret.is_set():
         try:
-            tete = wav.read_bytes()[:4096]
-            i = tete.find(b"data")
-            if i >= 0:
-                debut = i + 8
+            with wav.open("rb") as f:
+                debut = audio.debut_data(f)
         except OSError:
             pass
         time.sleep(0.2)

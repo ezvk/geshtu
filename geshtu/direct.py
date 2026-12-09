@@ -39,7 +39,7 @@ import threading
 import time
 import wave
 
-from geshtu import engines
+from geshtu import audio, engines
 from geshtu.traduction import FANTOMES, RATE, SEUIL_VOIX, ecoute
 
 PREMIER = 45.0             # seconds of audio before the first diarisation pass
@@ -122,7 +122,7 @@ class Direct:
             w.writeframes(pcm)
         try:
             texte = engines.transcribe(self.state.cfg.engine("asr"), clip,
-                                       session.langue_entree).strip()
+                                       session.langue_entree or None).strip()
         except Exception as exc:                       # noqa: BLE001
             self.state.report("live transcript: whisper failed: %s" % exc)
             return
@@ -191,11 +191,17 @@ def _qui(tours, noms, debut, fin):
 
 def _data(wav: pathlib.Path) -> tuple[int, int]:
     """Offset of the PCM data and how many bytes of it exist right now. The
-    header of a file being recorded does not hold its final size yet."""
-    tete = wav.read_bytes()[:4096]
-    i = tete.find(b"data")
-    debut = i + 8 if i >= 0 else 44
-    n = wav.stat().st_size - debut
+    header of a file being recorded does not hold its final size yet.
+
+    ⚠️ THE HEADER ONLY. This runs every five seconds on a capture that grows
+    for hours; reading the whole file to keep its first 4 kB read about
+    230 MB per call after two hours."""
+    with wav.open("rb") as f:
+        debut = audio.debut_data(f)
+        taille = os.fstat(f.fileno()).st_size
+    if debut is None:
+        debut = 44
+    n = taille - debut
     return debut, n - n % 2
 
 
