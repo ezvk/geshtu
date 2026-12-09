@@ -268,19 +268,28 @@ def _vignette(cmd: list[str]) -> tuple[bytes, int, int]:
     champs, pos = [], 2
     if data[:2] != b"P6":
         raise RuntimeError("not a PPM picture")
+    # ⚠️ A SHORT READ MUST END HERE: b"".isspace() is False, so scanning for
+    # the end of a field past the end of the data never stops.
     while len(champs) < 3:
         while data[pos:pos + 1].isspace():
             pos += 1
         if data[pos:pos + 1] == b"#":
-            pos = data.index(b"\n", pos) + 1
+            pos = data.find(b"\n", pos) + 1
+            if pos == 0:
+                raise RuntimeError("truncated PPM header")
             continue
         fin = pos
-        while not data[fin:fin + 1].isspace():
+        while fin < len(data) and not data[fin:fin + 1].isspace():
             fin += 1
+        if fin >= len(data) or not data[pos:fin].isdigit():
+            raise RuntimeError("truncated or malformed PPM header")
         champs.append(int(data[pos:fin]))
         pos = fin
     w, h, _ = champs
     rgb = data[pos + 1:pos + 1 + w * h * 3]
+    if len(rgb) != w * h * 3:
+        raise RuntimeError("truncated PPM picture: %d of %d bytes"
+                           % (len(rgb), w * h * 3))
     gris = bytes((rgb[i] * 299 + rgb[i + 1] * 587 + rgb[i + 2] * 114) // 1000
                  for i in range(0, len(rgb), 3))
     return gris, w, h
