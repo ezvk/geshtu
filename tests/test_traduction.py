@@ -158,3 +158,25 @@ def test_a_phrase_back_from_whisper_after_the_stop_is_dropped(runtime, monkeypat
         assert t.lignes == [] and t.a_dire.empty()
     finally:
         t.stop()
+
+
+@pytest.mark.parametrize("contenu, attendu", [('[42, 0.5, null]', (42, 0.5, "")),
+                                              ('[42, 0.5]', (42, 0.5, ""))])
+def test_no_application_name_is_empty_not_none(runtime, monkeypatch, contenu, attendu):
+    (runtime / "geshtu-traduction-baisse.json").write_text(contenu)
+    rendus = []
+    monkeypatch.setattr(traduction.Traducteur, "_rendre",
+                        lambda self, node, v0, app: rendus.append((node, v0, app)))
+    traduction.Traducteur(etat([])[0])
+    assert rendus == [attendu]
+
+
+def test_a_string_is_not_a_volume_record(runtime, monkeypatch):
+    f = runtime / "geshtu-traduction-baisse.json"
+    f.write_text('"12"')                            # would read as node 1, volume 2.0
+    rendus, journal = [], []
+    monkeypatch.setattr(traduction.Traducteur, "_rendre",
+                        lambda self, node, v0, app: rendus.append((node, v0, app)))
+    traduction.Traducteur(etat(journal)[0])
+    assert rendus == [] and not f.exists()
+    assert any("unreadable" in line for line in journal)     # said, not silent

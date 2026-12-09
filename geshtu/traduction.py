@@ -392,12 +392,16 @@ class Traducteur:
         # Nothing usable in it, nothing to restore: it goes.
         try:
             raw = json.loads(f.read_text())
+            if not isinstance(raw, list):           # « "12" » would read as node 1, 2.0
+                raise ValueError("not a list")
             node, v0 = int(raw[0]), float(raw[1])
-            app = str(raw[2]) if len(raw) > 2 else ""
+            app = str((raw[2] if len(raw) > 2 else "") or "")   # null is no name, not "None"
         except OSError:
             return
-        except (ValueError, TypeError, IndexError, KeyError):
+        except (ValueError, TypeError, IndexError) as exc:
             f.unlink(missing_ok=True)
+            self.state.report("translation: volume file left by a previous daemon is "
+                              "unreadable (%s) -- removed, no volume restored" % exc)
             return
         self.state.report("translation: a previous daemon left %s lowered -- restoring %.2f"
                           % (app or "node %s" % node, v0))
