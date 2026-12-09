@@ -577,6 +577,12 @@ class Window(Gtk.ApplicationWindow):
         self.tick()
 
     # ---------------------------------------------------------------- state
+    def style(self, classe: str | None) -> None:
+        for c in ("suggested-action", "destructive-action"):
+            self.button.remove_css_class(c)
+        if classe:
+            self.button.add_css_class(classe)
+
     def tick(self) -> bool:
         # One status in flight at a time: a slow daemon used to pile up one
         # thread per second.
@@ -609,21 +615,20 @@ class Window(Gtk.ApplicationWindow):
             self.state.set_text("recording %s   %s"
                                 % (r["recording"], hms(r.get("duration", 0))))
             self.button.set_label("Stop and transcribe")
-            self.button.remove_css_class("suggested-action")
-            self.button.add_css_class("destructive-action")
+            self.style("destructive-action")
         elif mode in ("dictating", "commanding"):
             self.state.set_text("dictée en cours" if mode == "dictating" else "commande en cours")
             self.button.set_label("Arrêter sans transcrire")
-            self.button.remove_css_class("suggested-action")
-            self.button.add_css_class("destructive-action")
+            self.style("destructive-action")
         elif mode == "processing":
             self.state.set_text("processing %s on the accelerator" % r["processing"])
             self.button.set_label("working…")
+            # Was left red from the recording just stopped.
+            self.style(None)
         else:
             self.state.set_text("idle")
             self.button.set_label("Start recording")
-            self.button.remove_css_class("destructive-action")
-            self.button.add_css_class("suggested-action")
+            self.style("suggested-action")
         self.button.set_sensitive(self.action != "wait")
         self.openfile.set_sensitive(not self.busy and not self.recording)
         self.resumer.set_sensitive(not self.busy and not self.recording)
@@ -638,7 +643,10 @@ class Window(Gtk.ApplicationWindow):
         self.sources_menu.set_sensitive(not self.recording and not self.traduction_active)
         self.traduire.set_label("⏹ Arrêter la traduction" if self.traduction_active
                                 else "🌐 Traduire en direct")
-        self.traduire.set_sensitive(not self.recording and not self.busy)
+        # A running translation can always be stopped, whatever else happens
+        # (a summary queued from the CLI used to grey this button out).
+        self.traduire.set_sensitive(self.traduction_active
+                                    or not (self.recording or self.busy))
         # ⚠️ LA TRANSCRIPTION EN DIRECT D'UN ENREGISTREMENT, en blocs par
         # locuteur (direct.py). ezvk : « je souhaite voir la transcription en
         # temps réel dans la fenêtre », « on tranche par locuteur ». Elle prend
@@ -704,7 +712,10 @@ def main() -> int:
     quit_action.connect("activate", lambda *_: app.quit())
     app.add_action(quit_action)
     app.set_accels_for_action("app.quit", ["<Control>q", "<Control>w"])
-    app.connect("activate", lambda a: Window(a).present())
+    # ⚠️ ONE WINDOW. Each click on the icon starts geshtu-gui, which activates
+    # this instance: a new Window per activation stacked windows, each with its
+    # own 1 Hz poll.
+    app.connect("activate", lambda a: (a.get_active_window() or Window(a)).present())
     return app.run(None)
 
 
