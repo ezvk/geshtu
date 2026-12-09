@@ -253,14 +253,10 @@ class Window(Gtk.ApplicationWindow):
         haut = Gtk.ScrolledWindow(vexpand=True, child=self.sous_titres)
         haut.add_css_class("frame")
         box.append(haut)
+        self.zone_st = haut
         # What the subtitle zone last drew: a signature, not a count (see apply()).
         self.vu: tuple | int = (0,)
         self.vu_direct: tuple | None = None
-        # ⚠️ ONE NAMED MARK PER BUFFER, MOVED. An anonymous mark per log line
-        # and per subtitle refresh was never freed: an hour of translation
-        # piled up thousands of them.
-        buf = self.sous_titres.get_buffer()
-        self.fin_st = buf.create_mark("fin", buf.get_end_iter(), False)
 
         # ---- engines -------------------------------------------------
         #
@@ -278,6 +274,8 @@ class Window(Gtk.ApplicationWindow):
         low.set_size_request(-1, 150)
         low.add_css_class("frame")
         box.append(low)
+        # ⚠️ ONE NAMED MARK, MOVED. An anonymous mark per log line was never
+        # freed: an hour of translation piled up thousands of them.
         buf = self.view.get_buffer()
         self.fin_log = buf.create_mark("fin", buf.get_end_iter(), False)
         self.log_demon: list[str] = []
@@ -295,10 +293,23 @@ class Window(Gtk.ApplicationWindow):
         buf.move_mark(self.fin_log, buf.get_end_iter())
         self.view.scroll_to_mark(self.fin_log, 0, False, 0, 0)
 
-    def bas_st(self) -> None:
-        buf = self.sous_titres.get_buffer()
-        buf.move_mark(self.fin_st, buf.get_end_iter())
-        self.sous_titres.scroll_to_mark(self.fin_st, 0, False, 0, 0)
+    def redessine_st(self, texte: str) -> None:
+        """New subtitles. ⚠️ THE BOTTOM IS FOLLOWED ONLY IF ONE WAS THERE: going
+        back up to re-read a sentence during a recording used to be undone at
+        the next word. Otherwise the reading position is put back once the
+        new text is laid out."""
+        adj = self.zone_st.get_vadjustment()
+        en_bas = adj.get_value() + adj.get_page_size() >= adj.get_upper() - 4
+        garde = adj.get_value()
+        self.sous_titres.get_buffer().set_text(texte)
+
+        # ⚠️ PLACED AFTER LAYOUT, NOT RIGHT AWAY: scrolled to a mark at once,
+        # the view went to a height estimated before the new lines were
+        # measured (measured under broadway: 170 of 2114 px).
+        def place():
+            adj.set_value(adj.get_upper() - adj.get_page_size() if en_bas else garde)
+            return False
+        GLib.idle_add(place)
 
     def reload(self) -> None:
         """Re-read what can be recorded, off the GTK thread: `targets` asks
@@ -717,10 +728,8 @@ class Window(Gtk.ApplicationWindow):
             signe = (len(blocs), blocs[-1]["debut"], len(blocs[-1]["texte"]),
                      tuple(b["qui"] for b in blocs))
             if signe != self.vu_direct:
-                buf = self.sous_titres.get_buffer()
-                buf.set_text("\n\n".join(
+                self.redessine_st("\n\n".join(
                     "%s — %s\n%s" % (b["qui"], b["debut"], b["texte"]) for b in blocs))
-                self.bas_st()
                 self.vu_direct = signe
                 self.vu = -1          # la traduction redessinera quand elle reprendra la zone
         lignes = tr.get("lignes") or []
@@ -730,14 +739,12 @@ class Window(Gtk.ApplicationWindow):
         signe_tr = ((len(lignes), lignes[-1]["quand"], lignes[-1]["traduction"])
                     if lignes else (0,))
         if not (blocs and not self.traduction_active) and signe_tr != self.vu:
-            buf = self.sous_titres.get_buffer()
             # ⚠️ LA TRADUCTION SEULE. ezvk : « il met les deux langues dans le
             # transcript ». L'original ne revient que si la traduction a échoué,
             # pour ne pas perdre la phrase.
-            buf.set_text("\n".join(
+            self.redessine_st("\n".join(
                 "%s  %s" % (l["quand"], l["traduction"] or "(%s)" % l["original"])
                 for l in lignes))
-            self.bas_st()
             self.vu = signe_tr
         lec = r.get("lecture") or {}
         etat = lec.get("etat", "idle")
