@@ -107,7 +107,8 @@ to the CPU while appearing to work.
 geshtu targets                 # what can be recorded right now
 geshtu start node:163          # one application stream
 geshtu status
-geshtu stop --lang en
+geshtu lang en                 # summary language, remembered
+geshtu stop
 geshtu start file:talk.mp4     # the same chain on an existing recording
 geshtu lire                    # read the selected text aloud (Kokoro); again = pause
 geshtu lire --resume           # read the latest summary aloud
