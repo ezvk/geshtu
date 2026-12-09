@@ -123,6 +123,13 @@ class Serveur:
         """The directory OVMS serves for this engine, (re)built if needed."""
         src = pathlib.Path(eng.modele).expanduser()
         dest = self.dossier / "modeles" / eng.model
+        # ⚠️ NEVER REBUILT UNDER THE PROCESS SERVING IT. The fingerprint below
+        # follows the OVMS binary and the templates' contents, both of which
+        # can change while a server runs (a nixos-rebuild, a template edited
+        # in place): rebuilding then meant rmtree under a live OVMS. What the
+        # running process serves stays as is; the next start rebuilds it.
+        if self.vivant() and eng.model in self.servis and (dest / ".geshtu").is_file():
+            return dest
         remplaces = {nom: fichier_source(v) for nom, v in sorted((eng.fichiers or {}).items())}
         for nom, f in remplaces.items():
             if not f.is_file():
