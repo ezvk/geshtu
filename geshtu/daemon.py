@@ -142,19 +142,21 @@ class State:
                     % (saisie.strip(), saisie.strip().rstrip("/"))}
         note = ""
         with self.lock:                     # see _retiens()
-            if url == configured:
-                self.endpoints.pop(engine, None)
-            else:
-                self.endpoints[engine] = url
+            adresses = {k: v for k, v in self.endpoints.items() if k != engine}
+            if url != configured:
+                adresses[engine] = url
             # The model chosen for the old server rarely exists on the new one
             # (« general » is a LiteLLM role, Jan names its GGUF). Take the first
             # it serves rather than keep a name that will 404.
-            current = self.active().engines[engine].model
+            modeles = dict(self.models)
+            current = self.cfg.with_models(modeles, adresses).engines[engine].model
             if offered and current not in offered:
-                self.models[engine] = offered[0]
-                _ecris(self._models_path(), self.models)
+                modeles[engine] = offered[0]
+                _ecris(self._models_path(), modeles)
+                self.models = modeles
                 note = " (model -> %s)" % offered[0]
-            _ecris(self._endpoints_path(), self.endpoints)
+            _ecris(self._endpoints_path(), adresses)
+            self.endpoints = adresses
         self.report("engine %s at %s%s" % (engine, url, note))
         return {"ok": True, "engine": engine, "endpoint": url,
                 "model": self.active().engines[engine].model}
@@ -179,9 +181,12 @@ class State:
         """⚠️ UNDER THE LOCK: the worker (_verifier_modeles) and the socket
         threads change these maps at the same time; two writers interleaving
         could write back a choice the other had just replaced."""
+        # ⚠️ WRITTEN FIRST, KEPT AFTER: a write that fails (full disk) must
+        # not leave the daemon applying a choice the file does not hold.
         with self.lock:
-            self.prefs[cle] = valeur
-            _ecris(self._prefs_path(), self.prefs)
+            prefs = dict(self.prefs, **{cle: valeur})
+            _ecris(self._prefs_path(), prefs)
+            self.prefs = prefs
 
     def language(self) -> str:
         return (self.prefs.get("language")
@@ -274,8 +279,9 @@ class State:
                     "error": "%r does not serve %r (it has: %s)"
                              % (engine, model, ", ".join(offered) or "nothing")}
         with self.lock:                     # see _retiens()
-            self.models[engine] = model
-            _ecris(self._models_path(), self.models)
+            modeles = dict(self.models, **{engine: model})
+            _ecris(self._models_path(), modeles)
+            self.models = modeles
         self.report("engine %s -> %s" % (engine, model))
         return {"ok": True, "engine": engine, "model": model}
 
@@ -307,8 +313,9 @@ class State:
                 with self.lock:
                     if self.models.get(name) != chosen:
                         continue
-                    del self.models[name]
-                    _ecris(self._models_path(), self.models)
+                    modeles = {k: v for k, v in self.models.items() if k != name}
+                    _ecris(self._models_path(), modeles)
+                    self.models = modeles
                 self.report("engine %s: %r is no longer served -> back to %r"
                             % (name, chosen, self.cfg.engines[name].model))
 
@@ -905,8 +912,12 @@ def _ecris(chemin: pathlib.Path, donnees: dict) -> None:
     then renamed over: the old file or the new one, never half of one."""
     chemin.parent.mkdir(parents=True, exist_ok=True)
     tmp = chemin.with_suffix(".tmp")
-    tmp.write_text(json.dumps(donnees, indent=2, ensure_ascii=False))
-    tmp.replace(chemin)
+    try:
+        tmp.write_text(json.dumps(donnees, indent=2, ensure_ascii=False))
+        tmp.replace(chemin)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Handler(socketserver.StreamRequestHandler):

@@ -36,3 +36,5 @@ def test_a_write_cut_short_keeps_the_previous_choices(tmp_path, monkeypatch):
     monkeypatch.undo()
 
     assert json.loads((tmp_path / "preferences.json").read_text()) == {"ecran": False}
+    assert st.ecran_actif() is False                 # memory agrees with the file
+    assert not (tmp_path / "preferences.tmp").exists()
