@@ -320,6 +320,10 @@ class PipeWireSource:
         So: the node while it lives, and if it dies, one attempt to re-acquire
         by (process, stream title) -- which catches a reload without catching
         its neighbours.
+
+        ⚠️ ONLY WHEN THAT TITLE NAMES ONE STREAM: never « AudioStream » nor an
+        empty one, never among two candidates. A reloaded tab with a generic
+        title is no longer followed -- silence rather than the next tab.
         """
         spec = {
             "node": node_id,
@@ -469,9 +473,20 @@ def dump():
         return []
 
 
+# Titles a browser gives a stream it knows nothing about: every tab can carry
+# them, so they name no tab.
+GENERIQUES = ("", "AudioStream")
+
+
 def resolve(objs, props_of):
     \"\"\"The node to derive right now: the one chosen, or its replacement
-    after a reload -- same process AND same title, never the process alone.\"\"\"
+    after a reload -- same process AND same title, never the process alone.
+
+    AND ONLY A TITLE THAT NAMES ONE STREAM. Every tab of a browser shares
+    its pid, and many of its streams are called "AudioStream". Re-acquiring
+    on such a title, or among several candidates, picked the first live
+    neighbour: a reload of the meeting tab went on recording the video in the
+    next one, in silence. Silence is recorded rather than a neighbour.\"\"\"
     live = set()
     for oid, p in props_of.items():
         if p.get("media.class") == "Stream/Output/Audio":
@@ -480,14 +495,15 @@ def resolve(objs, props_of):
         return [oid for oid in sorted(live) if nom_appli(props_of[oid]) == spec["appli"]]
     if spec["node"] in live:
         return [spec["node"]]
-    for oid in sorted(live):
-        p = props_of[oid]
-        if spec.get("pid") is not None:
-            if p.get("application.process.id") != spec["pid"]:
-                continue
-        if spec.get("media") and p.get("media.name") == spec["media"]:
-            spec["node"] = oid
-            return [oid]
+    if (spec.get("media") or "").strip() in GENERIQUES:
+        return []
+    cands = [oid for oid in sorted(live)
+             if (spec.get("pid") is None
+                 or props_of[oid].get("application.process.id") == spec["pid"])
+             and props_of[oid].get("media.name") == spec["media"]]
+    if len(cands) == 1:
+        spec["node"] = cands[0]
+        return cands
     return []
 
 
