@@ -352,6 +352,11 @@ class Window(Gtk.ApplicationWindow):
         return False
 
     def _menu(self, r) -> None:
+        # ⚠️ A FAILED `targets` IS NOT « NOTHING PLAYS »: read as an empty
+        # list, it marked the chosen source absent while it played -- every
+        # 5 s once the daemon froze. The menu stays as it was.
+        if r.get("ok") is False:
+            return
         # ⚠️ LE MICRO EST UNE LIGNE COMME LES AUTRES. Il a ete une case a
         # cocher separee ; ezvk : « checkbox also record my mic is useless as
         # your voice is reflected in main rendered/recorded stream ». Vrai
