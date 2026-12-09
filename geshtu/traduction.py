@@ -162,7 +162,11 @@ class Traducteur:
             # that very output, the capture would hear it and translate it
             # again, in a loop. An application stream is captured on its own
             # sink and does not hear Kokoro. Subtitles only, and said so.
-            self.voix = target.kind not in ("output",) and key != "default:output"
+            # ⚠️ NOR A MICROPHONE: it hears the speakers Kokoro plays on -- the
+            # same loop through the air. Only an application stream gets the
+            # voice (a headset would make the microphone safe; nothing here
+            # can tell one is worn).
+            self.voix = target.kind == "app"
             self.seuil = SEUIL_VOIX
             self.baisse = None
             # Lowered only for ONE stream (node:<id>); a whole application
@@ -183,7 +187,8 @@ class Traducteur:
         if self.voix:
             threading.Thread(target=self._parle, daemon=True).start()
         self.state.report("live translation %s -> %s from %s%s" % (
-            entree, cible, target.label, "" if self.voix else " (subtitles only: system output)"))
+            entree, cible, target.label, "" if self.voix else
+            " (subtitles only: the capture would hear the voice)"))
         return {"ok": True, "voix": self.voix}
 
     def stop(self) -> dict:
@@ -338,12 +343,18 @@ class Traducteur:
 
     def _reprise(self) -> None:
         f = self._fichier_baisse()
+        # ⚠️ THIS RUNS WHEN THE DAEMON STARTS: a file it cannot read must not
+        # stop the daemon from starting (« [] », « null », a truncated write).
+        # Nothing usable in it, nothing to restore: it goes.
         try:
             raw = json.loads(f.read_text())
-        except (OSError, ValueError):
+            node, v0 = int(raw[0]), float(raw[1])
+            app = str(raw[2]) if len(raw) > 2 else ""
+        except OSError:
             return
-        node, v0 = raw[0], raw[1]
-        app = raw[2] if len(raw) > 2 else ""
+        except (ValueError, TypeError, IndexError, KeyError):
+            f.unlink(missing_ok=True)
+            return
         self.state.report("translation: a previous daemon left %s lowered -- restoring %.2f"
                           % (app or "node %s" % node, v0))
         self._rendre(node, v0, app)
