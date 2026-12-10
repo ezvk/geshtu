@@ -54,3 +54,8 @@ def test_unknown_mode_falls_back_to_the_fields():
 
 def test_capture_modes():
     assert set(etat.CAPTURE) == {"recording", "dictating", "commanding"}
+
+
+def test_every_mode_and_action_has_its_words():
+    assert set(etat.LIBELLES) == set(etat.MODES)
+    assert set(etat.BOUTONS) == set(etat.ACTIONS.values())

@@ -44,6 +44,26 @@ ACTIONS = {
 # tray's red dot, NeedsAttention.
 CAPTURE = ("recording", "dictating", "commanding")
 
+# ⚠️ THE WORDS FOR A MODE LIVE HERE TOO (revue 2026-12-08, §2). The window
+# wrote the same mode « recording %s », « Stop and transcribe » and « dictée
+# en cours », in two languages. The window takes them from here; it still
+# never decides which one applies -- `depuis()` does.
+LIBELLES = {
+    "recording": "Enregistrement",
+    "dictating": "Dictée en cours",
+    "commanding": "Commande vocale en cours",
+    "processing": "Traitement en cours",
+    "idle": "Au repos",
+}
+
+# What the main button says, by the action the daemon gave it.
+BOUTONS = {
+    "start": "Démarrer l'enregistrement",
+    "stop": "Arrêter et transcrire",
+    "discard": "Arrêter sans transcrire",
+    "wait": "Traitement en cours",
+}
+
 
 def mode(recording: bool, dictating: bool, commanding: bool, processing: bool) -> str:
     if recording:
