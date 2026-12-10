@@ -693,7 +693,7 @@ class State:
         self.jobs.put((session, None))
         return {"ok": True, "session": session.id, "queued": True}
 
-    def noms(self, noms: dict) -> dict:
+    def noms(self, noms: dict, sid: str | None = None) -> dict:
         """Names for the speaker labels, e.g. {"Speaker 1": "Régis"}.
 
         ⚠️ DURING A RECORDING THEY ONLY NAME THE LIVE VIEW. The live numbering
@@ -703,11 +703,21 @@ class State:
         note. ezvk, 2026-10-20: « oui que pour le direct ». So: live view only
         while recording; after it, they rename the note of the last recording
         (the labels are kept, so this can be run again).
+
+        `sid` names a session on disk -- the window's « Séances » tab renames
+        any of them, not only the last one. The recording in progress is still
+        the live view only.
         """
         propres = {str(k): str(v).strip() for k, v in noms.items() if str(v).strip()}
         with self.lock:
-            en_cours = self.session is not None
-            session = self.session or self.derniere
+            en_cours = self.session is not None and sid in (None, self.session.id)
+            if sid and not en_cours:
+                if not (self.cfg.sessions / sid / "session.json").is_file():
+                    return {"ok": False, "error": "no such session"}
+                # Only its id and root count here: it is read again below.
+                session = models.Session(id=sid, root=self.cfg.sessions / sid)
+            else:
+                session = self.session or self.derniere
             # ⚠️ ANY QUEUED JOB TOO, as for resumer: a `reprocess` loads a NEW
             # object from disk, and the sinks queued here with the old one
             # would then rewrite the note over the reprocessed one.
@@ -831,6 +841,8 @@ class State:
     def sessions(self) -> list[dict]:
         if not self.cfg.sessions.is_dir():
             return []
+        with self.lock:
+            incomplets = set(self.incomplets)
         out = []
         for d in sorted(self.cfg.sessions.iterdir()):
             if (d / "session.json").is_file():
@@ -842,7 +854,12 @@ class State:
                     continue
                 out.append({"id": raw["id"], "title": raw.get("title", ""),
                             "segments": len(raw.get("segments", [])),
-                            "chapters": len(raw.get("chapters", []))})
+                            "chapters": len(raw.get("chapters", [])),
+                            # The window opens them (« Séances » tab); a session
+                            # whose last run did not finish is said, since
+                            # resumer refuses it until it is reprocessed.
+                            "notes": [str(n) for n in raw.get("notes", [])],
+                            "incomplet": raw["id"] in incomplets})
         return out
 
     def abandon(self) -> dict:
@@ -985,7 +1002,7 @@ class Handler(socketserver.StreamRequestHandler):
                             msg.get("language") or st.language(),
                             msg.get("entree"), msg.get("locuteurs"))
         if cmd == "noms":
-            return st.noms(msg.get("noms") or {})
+            return st.noms(msg.get("noms") or {}, msg.get("session"))
         if cmd == "get-entree":
             return {"ok": True, "langue_entree": st.langue_entree()}
         if cmd == "set-entree":

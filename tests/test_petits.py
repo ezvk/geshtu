@@ -80,6 +80,7 @@ def test_a_truncated_session_does_not_hide_the_others(tmp_path):
         (tmp_path / nom / "session.json").write_text(contenu)
     st = daemon.State.__new__(daemon.State)
     st.cfg = types.SimpleNamespace(sessions=tmp_path)
+    st.lock, st.incomplets = threading.RLock(), set()
     assert [s["id"] for s in st.sessions()] == ["2026-12-01_10-00"]
     assert st._derniere_transcrite() == tmp_path / "2026-12-01_10-00"
 
