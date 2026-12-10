@@ -290,9 +290,11 @@ class Traducteur:
             modele = cfg.raw.get("traduction", {}).get("model")
             if modele:
                 eng = dataclasses.replace(eng, model=modele)
-        consigne = ("Tu es un interprète. Traduis fidèlement ce texte parlé du %s "
+        # Spoken language detected (auto): the source is not named.
+        depuis = "" if entree == engines.AUTO else " du %s" % NOMS.get(entree, entree)
+        consigne = ("Tu es un interprète. Traduis fidèlement ce texte parlé%s "
                     "vers le %s. Réponds UNIQUEMENT par la traduction, sans guillemets, "
-                    "sans commentaire, sans note." % (NOMS.get(entree, entree), NOMS[cible]))
+                    "sans commentaire, sans note." % (depuis, NOMS[cible]))
         # ⚠️ CONTEXT AS PAST TURNS, not pasted into the prompt. ezvk, 2026-09-28:
         # « donne du contexte ». A phrase cut on a pause loses its subject; the
         # two previous phrases and THEIR translations, given as exchanges already
@@ -312,6 +314,15 @@ class Traducteur:
     # Measured 2026-09-28 on utu's GPU: 1.03 s/phrase, the cleanest French of
     # the local models (no typo, idiomatic), close to Gemma 31B on ishtar.
     def _translategemma(self, eng, texte: str, entree: str, cible: str) -> str:
+        # ⚠️ ITS PROMPT NAMES THE SOURCE LANGUAGE, and with auto Whisper does
+        # not say which one it heard. English is assumed -- the usual case of a
+        # translation -- and said once in the log. Not measured on other audio.
+        if entree == engines.AUTO:
+            if not getattr(self, "_auto_dit", False):
+                self._auto_dit = True
+                self.state.report("translation: translategemma needs a source language, "
+                                  "auto -> en assumed")
+            entree = "en"
         src, dst = ANGLAIS.get(entree, entree), ANGLAIS.get(cible, cible)
         invite = ("<start_of_turn>user\nYou are a professional %s (%s) to %s (%s) translator. "
                   "Your goal is to accurately convey the meaning and nuances of the original %s "

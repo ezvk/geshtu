@@ -41,13 +41,13 @@ Options:
   --lang <fr|en>                   summary language for THIS session only
   geshtu lang [fr|en]              show or set the remembered summary language
   --entree <xx>                    spoken language for THIS session only
-  geshtu entree [fr|en|…]          show or set the remembered SPOKEN language
+  geshtu entree [fr|en|…|auto]     show or set the remembered SPOKEN language
                                    (sent to Whisper: sessions, dictation, commands)
 
 `dictee`, `commande` and `lire` are toggles, meant for a keyboard shortcut: the
 first invocation starts (listening, or reading), the second stops (or pauses).
-Whisper is told the spoken language (`geshtu entree`, `--entree`): it does not
-detect it per request (see geshtu/engines.py).
+Whisper is told the spoken language (`geshtu entree`, `--entree`), or detects
+it on each slice with `auto` (OVMS 2026.5, see geshtu/engines.py).
 
 An application target only exists while it is playing. Start the playback
 first, then list the targets.

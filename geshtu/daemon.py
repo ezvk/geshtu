@@ -174,13 +174,16 @@ class State:
         return _lis(self._prefs_path())
 
     def _retiens(self, cle: str, valeur) -> None:
+        self._retiens_tout(**{cle: valeur})
+
+    def _retiens_tout(self, **valeurs) -> None:
         """⚠️ UNDER THE LOCK: the worker (_verifier_modeles) and the socket
         threads change these maps at the same time; two writers interleaving
         could write back a choice the other had just replaced."""
         # ⚠️ WRITTEN FIRST, KEPT AFTER: a write that fails (full disk) must
         # not leave the daemon applying a choice the file does not hold.
         with self.lock:
-            prefs = dict(self.prefs, **{cle: valeur})
+            prefs = dict(self.prefs, **valeurs)
             _ecris(self._prefs_path(), prefs)
             self.prefs = prefs
 
@@ -199,14 +202,28 @@ class State:
 
     # -- spoken (input) language, separate from the summary's ---------------
     def langue_entree(self) -> str:
+        """The language sent to Whisper: engines.AUTO when it detects it."""
+        return engines.AUTO if self.prefs.get("entree_auto") else self.langue_entree_fixe()
+
+    def langue_entree_fixe(self) -> str:
+        """⚠️ KEPT WHILE AUTO IS ON: turning auto off gives back the language
+        chosen before, not the config's default."""
         return (self.prefs.get("langue_entree")
                 or self.cfg.raw.get("transcription", {}).get("language") or "fr")
 
+    def get_langue_entree(self) -> dict:
+        return {"ok": True, "langue_entree": self.langue_entree(),
+                "fixe": self.langue_entree_fixe(), "auto": bool(self.prefs.get("entree_auto"))}
+
     def set_langue_entree(self, langue: str) -> dict:
+        if langue == engines.AUTO:
+            self._retiens("entree_auto", True)
+            self.report("spoken language -> auto (Whisper detects it)")
+            return {"ok": True, "langue_entree": engines.AUTO}
         # Whisper takes ISO 639-1 codes; anything else fails at the first slice.
         if not re.fullmatch(r"[a-z]{2}", langue or ""):
-            return {"ok": False, "error": "a two-letter language code, e.g. fr or en"}
-        self._retiens("langue_entree", langue)
+            return {"ok": False, "error": "a two-letter language code (e.g. fr or en) or auto"}
+        self._retiens_tout(langue_entree=langue, entree_auto=False)
         self.report("spoken language -> %s" % langue)
         return {"ok": True, "langue_entree": langue}
 
@@ -1004,7 +1021,7 @@ class Handler(socketserver.StreamRequestHandler):
         if cmd == "noms":
             return st.noms(msg.get("noms") or {}, msg.get("session"))
         if cmd == "get-entree":
-            return {"ok": True, "langue_entree": st.langue_entree()}
+            return st.get_langue_entree()
         if cmd == "set-entree":
             return st.set_langue_entree(msg.get("langue_entree", ""))
         if cmd == "traduire":

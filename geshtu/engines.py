@@ -97,6 +97,10 @@ def _listes(base: str, exc: Exception) -> list[dict]:
             for m in sorted(listed, key=lambda m: m["id"])]
 
 
+# The spoken language when Whisper is left to detect it (see transcribe()).
+AUTO = "auto"
+
+
 def transcribe(engine, path: pathlib.Path, language: str | None = None) -> str:
     """One audio file in, text out.
 
@@ -110,6 +114,12 @@ def transcribe(engine, path: pathlib.Path, language: str | None = None) -> str:
     language is therefore a setting (State.langue_entree()), SEPARATE from the
     summary language -- ezvk: « je préfère choisir séparément le langage
     d'entrée, ça va pas seulement servir aux réunions ».
+
+    ⚠️ AUTO (`language == AUTO`) SENDS NO LANGUAGE. Measured again on OVMS
+    2026.5.0 (utu, ovms-whisper :8094, NPU, 2026-12-10): without `language`,
+    FR, EN, FR, FR, EN, EN, FR came out each in its own language -- the
+    « last language reused » of 2026.4 is gone. `language=auto` is still a 400.
+    ezvk: « faudrait un toggle langue parlée auto ».
 
     ⚠️ `response_format` is ignored by OpenVINO Model Server: verbose_json,
     srt and vtt all return a bare {"text": ...}. There are no timestamps to
@@ -125,7 +135,7 @@ def transcribe(engine, path: pathlib.Path, language: str | None = None) -> str:
                      % (boundary, name, value)).encode())
 
     field("model", engine.model)
-    if language:
+    if language and language != AUTO:
         field("language", language)
     body.extend(("--%s\r\nContent-Disposition: form-data; name=\"file\"; "
                  "filename=\"%s\"\r\nContent-Type: audio/wav\r\n\r\n"
@@ -157,8 +167,10 @@ def _transcribe_omni(engine, path: pathlib.Path, language: str | None) -> str:
     ⚠️ THE LANGUAGE IS IN THE SYSTEM PROMPT, AND IT IS NOT OPTIONAL. Without it
     the model is asked nothing: it answers the audio rather than transcribing
     it. « French » when no language was chosen, the default of
-    [transcription] language.
+    [transcription] language. AUTO is no language for it: French too.
     """
+    if language == AUTO:
+        language = None
     nom = _LANGUES.get((language or "fr").split("-")[0], language or "French")
     payload = {
         "model": engine.model,

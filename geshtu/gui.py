@@ -398,6 +398,13 @@ class Window(Adw.ApplicationWindow):
         relire.connect("clicked", lambda *_: self.reload(manuel=True))
         self.source.add_suffix(relire)
         g.add(self.source)
+        # ⚠️ AUTO EST UN INTERRUPTEUR, PAS UNE LIGNE DU MENU : la langue choisie
+        # reste retenue pendant l'auto et revient quand on l'éteint. ezvk,
+        # 2026-12-10 : « faudrait un toggle langue parlée auto ».
+        self.auto = Adw.SwitchRow(title="Langue détectée automatiquement",
+                                  subtitle="Whisper reconnaît la langue de chaque passage")
+        self.auto.connect("notify::active", self.set_auto)
+        g.add(self.auto)
         self.entree = combo("Langue parlée", menu(ENTREES))
         self.entree.connect("notify::selected", self.set_entree)
         g.add(self.entree)
@@ -493,6 +500,9 @@ class Window(Adw.ApplicationWindow):
         self.source_tr = combo("Source", ["…"])
         self.source_tr.connect("notify::selected", self.on_source_choisie)
         g.add(self.source_tr)
+        self.auto_tr = Adw.SwitchRow(title="Langue d'origine détectée automatiquement")
+        self.auto_tr.connect("notify::active", self.set_auto)
+        g.add(self.auto_tr)
         self.entree_tr = combo("Langue d'origine", menu(ENTREES))
         self.entree_tr.connect("notify::selected", self.set_entree)
         g.add(self.entree_tr)
@@ -693,10 +703,13 @@ class Window(Adw.ApplicationWindow):
 
     def montre_reglages(self, lu: dict) -> None:
         with self.montre():                       # shown, not chosen: nothing to save
-            e = lu["get-entree"].get("langue_entree")
+            le = lu["get-entree"]
+            # `fixe` : la langue retenue même pendant l'auto (démon d'avant : absente).
+            e = le.get("fixe") or le.get("langue_entree")
             if e in ENTREES:
                 self.entree.set_selected(ENTREES.index(e))
                 self.entree_tr.set_selected(ENTREES.index(e))
+            self.montre_auto(bool(le.get("auto")))
             c = lu["get-cible"].get("langue_cible")
             if c in CIBLES:
                 self.cible.set_selected(CIBLES.index(c))
@@ -708,6 +721,27 @@ class Window(Adw.ApplicationWindow):
                     self.traducteur.set_model(Gtk.StringList.new(choix))
                 if tr.get("traducteur") in choix:
                     self.traducteur.set_selected(choix.index(tr["traducteur"]))
+
+    def montre_auto(self, auto: bool) -> None:
+        for interrupteur in (self.auto, self.auto_tr):
+            interrupteur.set_active(auto)
+        for menu_ in (self.entree, self.entree_tr):
+            menu_.set_sensitive(not auto)
+
+    def set_auto(self, row, _param) -> None:
+        if self.affichage:
+            return
+        auto = row.get_active()
+        with self.montre():
+            self.montre_auto(auto)
+        if auto:
+            demande({"cmd": "set-entree", "langue_entree": "auto"},
+                    lambda r: self.retour(r, "Langue parlée : détection automatique"))
+            return
+        i = self.entree.get_selected()
+        code = ENTREES[i] if 0 <= i < len(ENTREES) else "fr"
+        demande({"cmd": "set-entree", "langue_entree": code},
+                lambda r: self.retour(r, "Langue parlée : %s" % LANGUES[code]))
 
     def set_entree(self, row, _param) -> None:
         if self.affichage:
