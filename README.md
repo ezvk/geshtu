@@ -121,8 +121,15 @@ Bound to a key, it is a toggle: press to read, press to pause, press to resume;
 a new selection replaces the reading.
 
 There is also a window (`geshtu-gui`) and a tray icon (`geshtu-tray`), both
-thin clients: neither holds any state, both ask the daemon every three
+thin clients: neither holds any state, both ask the daemon every few
 seconds, so a recording started from the keyboard shows up in both.
+
+The window is GTK 4 + libadwaita (1.6 or later: it uses `Adw.Spinner`), in
+French, with three tabs -- Réunion, Traduction, Séances -- and never calls
+the daemon on its GTK thread. libadwaita is a dependency of the window only;
+the daemon, the CLI and the tray do not load it. Shortcuts: Ctrl+1/2/3 (tabs),
+Ctrl+R (re-read the sources), Ctrl+O (open a recording), Ctrl+, (preferences),
+Ctrl+Q or Ctrl+W (quit the window; the daemon keeps running).
 
 The daemon also names what it is doing, so that no client has to work it out:
 every `status` answer carries `mode` -- `recording`, `dictating`,
