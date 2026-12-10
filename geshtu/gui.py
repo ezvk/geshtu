@@ -1092,6 +1092,10 @@ class Window(Adw.ApplicationWindow):
             title="Moteurs",
             description="Un serveur vide revient à celui de la configuration.")
         moteurs = lu["moteurs"]
+        # ⚠️ LE MENU DE MODÈLES SUIT L'ADRESSE. ezvk, 2026-12-10 : « quand je
+        # change l'adresse du llm il garde gemma4 » -- le menu restait celui de
+        # l'ancien serveur, et rien d'autre ne pouvait y être choisi.
+        self.menus_modeles = {}
         if not moteurs.get("ok"):
             g.add(Adw.ActionRow(title="Moteurs illisibles", subtitle=moteurs.get("error", ""),
                                 use_markup=False))
@@ -1105,11 +1109,10 @@ class Window(Adw.ApplicationWindow):
                 g.add(Adw.ActionRow(title="%s — injoignable" % name, subtitle=row["error"],
                                     use_markup=False))
                 continue
-            names = [m["name"] for m in row.get("available", [])]
-            modele = combo("%s — modèle" % name, names or ["—"])
-            if row["current"] in names:
-                modele.set_selected(names.index(row["current"]))
-            modele.connect("notify::selected", self.set_model, name, names)
+            modele = combo("%s — modèle" % name, ["—"])
+            self.menus_modeles[name] = (modele, [])
+            self.montre_modeles(name, row)
+            modele.connect("notify::selected", self.set_model, name)
             g.add(modele)
         p.add(g)
 
@@ -1130,12 +1133,29 @@ class Window(Adw.ApplicationWindow):
         g.add(arret)
         p.add(g)
 
-    def set_endpoint(self, entry, engine) -> None:
-        demande({"cmd": "set-endpoint", "engine": engine, "endpoint": entry.get_text()},
-                lambda r: self.retour(r, "%s -> %s (modèle %s)" % (
-                    engine, r.get("endpoint"), r.get("model"))))
+    def montre_modeles(self, engine: str, row: dict) -> None:
+        """Le menu de modèles d'un moteur : ce que SON serveur sert, et l'actuel."""
+        menu_, names = self.menus_modeles.get(engine, (None, None))
+        if menu_ is None:
+            return
+        names[:] = [m["name"] for m in row.get("available", [])]
+        with self.montre():                   # montré, pas choisi : rien à envoyer
+            menu_.set_model(Gtk.StringList.new(names or ["—"]))
+            if row.get("current") in names:
+                menu_.set_selected(names.index(row["current"]))
+            menu_.set_sensitive(bool(names) and not row.get("error"))
 
-    def set_model(self, row, _param, engine, names) -> None:
+    def set_endpoint(self, entry, engine) -> None:
+        def fait(r):
+            if self.retour(r, "%s -> %s (modèle %s)" % (engine, r.get("endpoint"), r.get("model"))):
+                demande({"cmd": "models"}, lambda lu: self.montre_modeles(
+                    engine, (lu.get("engines") or {}).get(engine) or {}), timeout=30)
+        demande({"cmd": "set-endpoint", "engine": engine, "endpoint": entry.get_text()}, fait)
+
+    def set_model(self, row, _param, engine) -> None:
+        if self.affichage:
+            return
+        names = self.menus_modeles.get(engine, (None, []))[1]
         i = row.get_selected()
         if 0 <= i < len(names):
             demande({"cmd": "set-model", "engine": engine, "model": names[i]},
